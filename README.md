@@ -75,5 +75,4 @@ To initialize the database with curated content:
 3. This will populate directors, films, and screenings across Firestore and MongoDB.
 
 ## 📜 License
-
-This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
+Private Project - Curated for Indie Filmmakers.
