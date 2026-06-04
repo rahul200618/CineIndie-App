@@ -1,0 +1,6 @@
+{
+  "name": "CineIndie - Indie Cinema Ecosystem",
+  "description": "A curated platform for streaming independent films, booking offline screenings, and supporting filmmakers.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

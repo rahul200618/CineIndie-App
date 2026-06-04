@@ -1,0 +1,182 @@
+{
+  "entities": {
+    "Director": {
+      "title": "Director",
+      "description": "Information about a film director",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "description": "Full name of the director" },
+        "bio": { "type": "string", "description": "Biography of the director" },
+        "photoUrl": { "type": "string", "format": "uri", "description": "URL to the director's profile photo" },
+        "socialLinks": {
+          "type": "object",
+          "properties": {
+            "website": { "type": "string", "format": "uri" },
+            "twitter": { "type": "string" },
+            "instagram": { "type": "string" }
+          }
+        },
+        "verified": { "type": "boolean", "description": "Whether the director is verified by the platform" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "bio"]
+    },
+    "Film": {
+      "title": "Film",
+      "description": "Metadata for an indie film",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "description": "Title of the film" },
+        "director": { "type": "string", "description": "Name of the director (denormalized)" },
+        "directorId": { "type": "string", "description": "ID of the director document" },
+        "synopsis": { "type": "string", "description": "Brief summary of the film" },
+        "year": { "type": "number", "description": "Release year" },
+        "duration": { "type": "number", "description": "Duration in minutes" },
+        "genre": { "type": "array", "items": { "type": "string" } },
+        "vimeoId": { "type": "string", "description": "Vimeo video ID for playback" },
+        "thumbnailUrl": { "type": "string", "format": "uri", "description": "Poster or thumbnail image URL" },
+        "featured": { "type": "boolean", "description": "Whether the film is featured on the home page" },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"], "description": "Approval status of the film" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "directorId", "synopsis", "year"]
+    },
+    "Screening": {
+      "title": "Screening",
+      "description": "Information about a film screening event",
+      "type": "object",
+      "properties": {
+        "filmId": { "type": "string", "description": "ID of the film being screened" },
+        "filmTitle": { "type": "string", "description": "Title of the film" },
+        "venue": { "type": "string", "description": "Name of the venue" },
+        "city": { "type": "string", "description": "City where the screening takes place" },
+        "date": { "type": "string", "format": "date-time", "description": "Date and time of the screening" },
+        "price": { "type": "number", "description": "Ticket price" },
+        "totalSeats": { "type": "number" },
+        "bookedSeats": { "type": "number" },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"], "description": "Approval status of the screening request" },
+        "hostId": { "type": "string", "description": "User ID of the host" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["filmId", "venue", "city", "date"]
+    },
+    "Partner": {
+      "title": "Partner",
+      "description": "University or community partnership request",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "email": { "type": "string", "format": "email" },
+        "message": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "email"]
+    },
+    "Collection": {
+      "title": "Collection",
+      "description": "Curated collection of films",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string" },
+        "description": { "type": "string" },
+        "filmCount": { "type": "number" },
+        "slug": { "type": "string" },
+        "thumbnailUrl": { "type": "string", "format": "uri" }
+      },
+      "required": ["title", "slug"]
+    },
+    "User": {
+      "title": "User",
+      "description": "App user profile and settings",
+      "type": "object",
+      "properties": {
+        "watchlist": { "type": "array", "items": { "type": "string" }, "description": "Array of film IDs" },
+        "name": { "type": "string" },
+        "email": { "type": "string" },
+        "role": { "type": "string", "enum": ["user", "admin"] }
+      }
+    },
+    "Booking": {
+      "title": "Booking",
+      "description": "Ticket booking for a screening",
+      "type": "object",
+      "properties": {
+        "screeningId": { "type": "string" },
+        "userId": { "type": "string" },
+        "seats": { "type": "number" },
+        "userName": { "type": "string" },
+        "userEmail": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["screeningId", "userId", "seats"]
+    },
+    "Donation": {
+      "title": "Donation",
+      "description": "Donation to a filmmaker or platform",
+      "type": "object",
+      "properties": {
+        "amount": { "type": "number" },
+        "userName": { "type": "string" },
+        "userEmail": { "type": "string" },
+        "message": { "type": "string" },
+        "userId": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["amount", "userId"]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "Message in a film's live chat",
+      "type": "object",
+      "properties": {
+        "text": { "type": "string" },
+        "userId": { "type": "string" },
+        "userName": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["text", "userId"]
+    }
+  },
+  "firestore": {
+    "directors": {
+      "schema": "Director",
+      "description": "Collection of director profiles"
+    },
+    "films": {
+      "schema": "Film",
+      "description": "Collection of independent films"
+    },
+    "films/{filmId}/chat": {
+      "schema": "ChatMessage",
+      "description": "Subcollection for live film chat"
+    },
+    "screenings": {
+      "schema": "Screening",
+      "description": "Collection of film screenings"
+    },
+    "bookings": {
+      "schema": "Booking",
+      "description": "Global collection of bookings"
+    },
+    "partners": {
+      "schema": "Partner",
+      "description": "University partnership requests"
+    },
+    "collections": {
+      "schema": "Collection",
+      "description": "Curated collections of films"
+    },
+    "users": {
+      "schema": "User",
+      "description": "User profiles and watchlists"
+    },
+    "users/{userId}/donations": {
+      "schema": "Donation",
+      "description": "User's private donation history"
+    },
+    "donations": {
+      "schema": "Donation",
+      "description": "Global donation ledger for admins"
+    }
+  }
+}
