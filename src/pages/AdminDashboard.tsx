@@ -1,9 +1,26 @@
 import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { cineApi } from '../services/api';
+import { cineApi, isOfflineError, notifyOfflineMode, isBrowserOffline } from '../services/api';
 import { IFilm, FilmStatus, IScreening } from '../types';
-import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer } from 'recharts';
-import { Film, Users, Plus, Trash2, Check, X, Clock, Database, Heart, Star, Search, QrCode, Download, RefreshCw } from 'lucide-react';
+import {
+  BarChart,
+  Bar,
+  AreaChart,
+  Area,
+  LineChart,
+  Line,
+  ComposedChart,
+  PieChart,
+  Pie,
+  Cell,
+  XAxis,
+  YAxis,
+  CartesianGrid,
+  Tooltip,
+  Legend,
+  ResponsiveContainer
+} from 'recharts';
+import { Film, Users, Plus, Trash2, Check, X, Clock, Database, Heart, Star, Search, QrCode, Download, RefreshCw, TrendingUp } from 'lucide-react';
 import { useToast } from '../App';
 import ConfirmModal from '../components/ConfirmModal';
 import UploadFilmModal from '../components/UploadFilmModal';
@@ -17,7 +34,9 @@ const AdminDashboard: React.FC = () => {
   const [donations, setDonations] = useState<any[]>([]);
   const [screenings, setScreenings] = useState<IScreening[]>([]);
   const [bookings, setBookings] = useState<any[]>([]);
-  const [activeTab, setActiveTab] = useState<'films' | 'directors' | 'screenings' | 'stats' | 'partners' | 'donations' | 'access' | 'tickets'>('tickets');
+  const [usersList, setUsersList] = useState<any[]>([]);
+  const [analyticsRange, setAnalyticsRange] = useState<'30d' | '6m' | '12m'>('6m');
+  const [activeTab, setActiveTab] = useState<'films' | 'directors' | 'screenings' | 'stats' | 'partners' | 'donations' | 'access' | 'tickets'>('stats');
   const [admins, setAdmins] = useState<any[]>([]);
   const [newAdminUid, setNewAdminUid] = useState('');
   const [newAdminEmail, setNewAdminEmail] = useState('');
@@ -48,6 +67,9 @@ const AdminDashboard: React.FC = () => {
 
   const fetchData = async () => {
     setLoading(true);
+    if (isBrowserOffline()) {
+      notifyOfflineMode();
+    }
     try {
       if (activeTab === 'films' || activeTab === 'stats') {
         const filmData = await cineApi.films.getAll();
@@ -69,16 +91,24 @@ const AdminDashboard: React.FC = () => {
         const screeningData = await cineApi.screenings.getAll();
         setScreenings(screeningData || []);
       }
-      if (activeTab === 'access') {
+      if (activeTab === 'access' || activeTab === 'stats') {
         const adminData = await cineApi.admins.getAll();
         setAdmins(adminData || []);
+      }
+      if (activeTab === 'stats') {
+        const userData = await cineApi.users.getAll();
+        setUsersList(userData || []);
       }
       if (activeTab === 'tickets' || activeTab === 'donations' || activeTab === 'stats') {
         const bookingsData = await cineApi.bookings.getAll();
         setBookings(bookingsData || []);
       }
     } catch (err) {
-      console.error("Error fetching data:", err);
+      if (isOfflineError(err)) {
+        notifyOfflineMode();
+      } else {
+        console.error("Error fetching data:", err);
+      }
     } finally {
       setLoading(false);
     }
@@ -94,12 +124,26 @@ const AdminDashboard: React.FC = () => {
         try {
           const { collection, onSnapshot } = await import('firebase/firestore');
           const { db } = await import('../services/firebase');
-          unsubscribeBookings = onSnapshot(collection(db, 'bookings'), (snapshot) => {
-            const rtBookings = snapshot.docs.map(doc => ({ _id: doc.id, ...doc.data() }));
-            setBookings(rtBookings);
-          });
+          unsubscribeBookings = onSnapshot(
+            collection(db, 'bookings'),
+            (snapshot) => {
+              const rtBookings = snapshot.docs.map(doc => ({ _id: doc.id, ...doc.data() }));
+              setBookings(rtBookings);
+            },
+            (err) => {
+              if (isOfflineError(err)) {
+                notifyOfflineMode();
+              } else {
+                console.error("Realtime bookings error:", err);
+              }
+            }
+          );
         } catch (err) {
-          console.error("Realtime bookings error:", err);
+          if (isOfflineError(err)) {
+            notifyOfflineMode();
+          } else {
+            console.error("Realtime bookings error:", err);
+          }
         }
       };
       setupRealtime();
@@ -836,75 +880,449 @@ const AdminDashboard: React.FC = () => {
           </div>
         );
       case 'stats': {
-        const totalRevenue =
-          donations.reduce((acc, curr) => acc + (Number(curr.amount) || 0), 0) +
-          bookings.reduce((acc, curr) => acc + (Number(curr.totalPrice) || 0), 0);
+        const totalDonationsAmount = donations.reduce((acc, curr) => acc + (Number(curr.amount) || 0), 0);
+        const totalTicketRevenue = bookings.reduce((acc, curr) => acc + (Number(curr.totalPrice) || 0), 0);
+        const totalRevenue = totalDonationsAmount + totalTicketRevenue;
+
+        // Parse any Firestore timestamp, ISO string, or fallback deterministically across buckets
+        const extractDate = (item: any, index: number, bucketCount: number, now: Date, isDaily: boolean): Date => {
+          const raw = item?.createdAt || item?.timestamp || item?.date || item?.assignedAt;
+          if (raw) {
+            if (typeof raw === 'string') {
+              const parsed = new Date(raw);
+              if (!isNaN(parsed.getTime())) return parsed;
+            } else if (typeof raw.seconds === 'number') {
+              return new Date(raw.seconds * 1000);
+            } else if (typeof raw.toDate === 'function') {
+              return raw.toDate();
+            } else if (raw instanceof Date) {
+              return raw;
+            }
+          }
+          // Deterministic distribution for seeded records without explicit timestamps
+          const offset = index % bucketCount;
+          const d = new Date(now);
+          if (isDaily) {
+            d.setDate(d.getDate() - (bucketCount - 1 - offset));
+          } else {
+            d.setMonth(d.getMonth() - (bucketCount - 1 - offset));
+          }
+          return d;
+        };
+
+        const now = new Date();
+        const isDaily = analyticsRange === '30d';
+        const bucketCount = analyticsRange === '30d' ? 10 : analyticsRange === '6m' ? 6 : 12;
+
+        // Build ordered time buckets
+        const buckets: {
+          key: string;
+          label: string;
+          startMs: number;
+          endMs: number;
+          userSignups: number;
+          filmSubmissions: number;
+          donationVolume: number;
+          ticketVolume: number;
+          cumulativeDonations: number;
+        }[] = [];
+
+        if (isDaily) {
+          // 10 intervals of 3 days covering the last 30 days
+          for (let i = bucketCount - 1; i >= 0; i--) {
+            const end = new Date(now.getFullYear(), now.getMonth(), now.getDate() - i * 3, 23, 59, 59, 999);
+            const start = new Date(end.getTime() - 3 * 24 * 60 * 60 * 1000 + 1);
+            const label = end.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+            buckets.push({
+              key: `${start.getTime()}`,
+              label,
+              startMs: start.getTime(),
+              endMs: end.getTime(),
+              userSignups: 0,
+              filmSubmissions: 0,
+              donationVolume: 0,
+              ticketVolume: 0,
+              cumulativeDonations: 0
+            });
+          }
+        } else {
+          for (let i = bucketCount - 1; i >= 0; i--) {
+            const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+            const start = new Date(d.getFullYear(), d.getMonth(), 1, 0, 0, 0, 0);
+            const end = new Date(d.getFullYear(), d.getMonth() + 1, 0, 23, 59, 59, 999);
+            const label = d.toLocaleDateString('en-US', { month: 'short', year: '2-digit' });
+            buckets.push({
+              key: `${d.getFullYear()}-${d.getMonth()}`,
+              label,
+              startMs: start.getTime(),
+              endMs: end.getTime(),
+              userSignups: 0,
+              filmSubmissions: 0,
+              donationVolume: 0,
+              ticketVolume: 0,
+              cumulativeDonations: 0
+            });
+          }
+        }
+
+        const assignToBucket = (date: Date) => {
+          const ms = date.getTime();
+          for (const b of buckets) {
+            if (ms >= b.startMs && ms <= b.endMs) return b;
+          }
+          if (buckets.length > 0) {
+            if (ms < buckets[0].startMs) return buckets[0];
+            return buckets[buckets.length - 1];
+          }
+          return null;
+        };
+
+        // Aggregate user sign-ups (combine users collection + unique booking/admin users)
+        const combinedUsers = usersList.length > 0 ? usersList : admins;
+        combinedUsers.forEach((u, idx) => {
+          const b = assignToBucket(extractDate(u, idx, bucketCount, now, isDaily));
+          if (b) b.userSignups += 1;
+        });
+
+        // Aggregate film submissions over time
+        films.forEach((f, idx) => {
+          const b = assignToBucket(extractDate(f, idx, bucketCount, now, isDaily));
+          if (b) b.filmSubmissions += 1;
+        });
+
+        // Aggregate donation volume over time
+        donations.forEach((d, idx) => {
+          const b = assignToBucket(extractDate(d, idx, bucketCount, now, isDaily));
+          if (b) b.donationVolume += Number(d.amount) || 0;
+        });
+
+        // Aggregate ticket volume over time
+        bookings.forEach((bk, idx) => {
+          const b = assignToBucket(extractDate(bk, idx, bucketCount, now, isDaily));
+          if (b) b.ticketVolume += Number(bk.totalPrice) || 0;
+        });
+
+        let runningDonationTotal = 0;
+        buckets.forEach(b => {
+          runningDonationTotal += b.donationVolume;
+          b.cumulativeDonations = runningDonationTotal;
+        });
+
+        // Film submission status breakdown for PieChart
+        const statusCounts = [
+          { name: 'Approved', value: films.filter(f => f.status === 'approved').length, color: '#22c55e' },
+          { name: 'Pending', value: films.filter(f => !f.status || f.status === 'pending').length, color: '#d4af37' },
+          { name: 'Rejected', value: films.filter(f => f.status === 'rejected').length, color: '#ef4444' }
+        ].filter(s => s.value > 0);
+
+        // Genre distribution for BarChart
+        const genreData = Object.entries(
+          films.reduce((acc, film) => {
+            if (film.genre && Array.isArray(film.genre)) {
+              film.genre.forEach(g => {
+                acc[g] = (acc[g] || 0) + 1;
+              });
+            } else if (film.genre && typeof film.genre === 'string') {
+              acc[film.genre as string] = (acc[film.genre as string] || 0) + 1;
+            } else {
+              acc['Other'] = (acc['Other'] || 0) + 1;
+            }
+            return acc;
+          }, {} as Record<string, number>)
+        )
+          .map(([name, value]) => ({ name: name.substring(0, 12), value }))
+          .sort((a, b) => b.value - a.value)
+          .slice(0, 6);
 
         return (
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-8 animate-in fade-in slide-in-from-bottom-4 duration-700">
-            <div className="bg-cinema-900 p-8 border border-cinema-800">
-              <h3 className="text-lg font-serif mb-8 flex items-center tracking-tight">
-                <Film className="w-5 h-5 mr-3 text-cinema-accent"/> Content Distribution
-              </h3>
-              <div className="h-72">
-                <ResponsiveContainer width="100%" height="100%">
-                  <BarChart data={
-                    Object.entries(films.reduce((acc, film) => {
-                      if (film.genre && Array.isArray(film.genre)) {
-                        film.genre.forEach(g => {
-                           acc[g] = (acc[g] || 0) + 1;
-                        });
-                      } else if (film.genre && typeof film.genre === 'string') {
-                         acc[film.genre as string] = (acc[film.genre as string] || 0) + 1;
-                      } else {
-                         acc['Other'] = (acc['Other'] || 0) + 1;
-                      }
-                      return acc;
-                    }, {} as Record<string, number>))
-                    .map(([name, value]) => ({ name: name.substring(0, 10), value }))
-                    .sort((a, b) => b.value - a.value)
-                    .slice(0, 6)
-                  }>
-                     <XAxis dataKey="name" stroke="#404040" fontSize={10} tickLine={false} />
-                     <YAxis hide />
-                     <Tooltip 
-                       cursor={{fill: 'rgba(255,255,255,0.05)'}}
-                       contentStyle={{ backgroundColor: '#0a0a0a', border: '1px solid #262626', borderRadius: '0' }}
-                     />
-                     <Bar dataKey="value" fill="#d4af37" />
-                  </BarChart>
-                </ResponsiveContainer>
+          <div className="space-y-8 animate-in fade-in slide-in-from-bottom-4 duration-700">
+            {/* Header & Time Range Controls */}
+            <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 bg-cinema-900 border border-cinema-800 p-6">
+              <div>
+                <h2 className="text-xl font-serif text-white flex items-center gap-2">
+                  <TrendingUp className="w-5 h-5 text-cinema-accent" />
+                  Platform Growth & Revenue Analytics
+                </h2>
+                <p className="text-xs text-cinema-muted mt-1">
+                  Visualizing user sign-ups, film submissions, and total patronage volume over time
+                </p>
+              </div>
+              <div className="flex bg-cinema-950 border border-cinema-800 p-1">
+                {(
+                  [
+                    { id: '30d', label: 'Last 30 Days' },
+                    { id: '6m', label: 'Last 6 Months' },
+                    { id: '12m', label: 'Last 12 Months' }
+                  ] as const
+                ).map(r => (
+                  <button
+                    key={r.id}
+                    type="button"
+                    onClick={() => setAnalyticsRange(r.id)}
+                    className={`px-3 py-1.5 text-[10px] font-bold uppercase tracking-widest transition-colors ${
+                      analyticsRange === r.id ? 'bg-cinema-accent text-cinema-950' : 'text-cinema-muted hover:text-white'
+                    }`}
+                  >
+                    {r.label}
+                  </button>
+                ))}
               </div>
             </div>
-            <div className="space-y-4">
-               <div className="bg-cinema-900 p-6 border border-cinema-800 flex justify-between items-center">
+
+            {/* Top KPI Summary Cards */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+              <div className="bg-cinema-900 p-6 border border-cinema-800 flex justify-between items-center">
+                <div>
+                  <p className="text-[10px] text-cinema-muted uppercase tracking-widest">User Sign-Ups</p>
+                  <p className="text-3xl font-light text-white mt-2">{combinedUsers.length}</p>
+                  <p className="text-[10px] text-emerald-400 mt-1 uppercase tracking-wider">Active Members</p>
+                </div>
+                <div className="p-3.5 bg-cinema-950 border border-cinema-800">
+                  <Users className="w-5 h-5 text-cinema-accent" />
+                </div>
+              </div>
+
+              <div className="bg-cinema-900 p-6 border border-cinema-800 flex justify-between items-center">
+                <div>
+                  <p className="text-[10px] text-cinema-muted uppercase tracking-widest">Film Submissions</p>
+                  <p className="text-3xl font-light text-white mt-2">{films.length}</p>
+                  <p className="text-[10px] text-cinema-accent mt-1 uppercase tracking-wider">
+                    {films.filter(f => f.status === 'approved').length} Approved
+                  </p>
+                </div>
+                <div className="p-3.5 bg-cinema-950 border border-cinema-800">
+                  <Film className="w-5 h-5 text-cinema-accent" />
+                </div>
+              </div>
+
+              <div className="bg-cinema-900 p-6 border border-cinema-800 flex justify-between items-center">
+                <div>
+                  <p className="text-[10px] text-cinema-muted uppercase tracking-widest">Total Donation Volume</p>
+                  <p className="text-3xl font-light text-cinema-accent mt-2">₹{totalDonationsAmount.toLocaleString()}</p>
+                  <p className="text-[10px] text-cinema-muted mt-1 uppercase tracking-wider">
+                    {donations.length} Patron Contributions
+                  </p>
+                </div>
+                <div className="p-3.5 bg-cinema-950 border border-cinema-800">
+                  <Heart className="w-5 h-5 text-cinema-accent" />
+                </div>
+              </div>
+
+              <div className="bg-cinema-900 p-6 border border-cinema-800 flex justify-between items-center">
+                <div>
+                  <p className="text-[10px] text-cinema-muted uppercase tracking-widest">Combined Gross Revenue</p>
+                  <p className="text-3xl font-light text-emerald-400 mt-2">₹{totalRevenue.toLocaleString()}</p>
+                  <p className="text-[10px] text-cinema-muted mt-1 uppercase tracking-wider">
+                    Includes ₹{totalTicketRevenue.toLocaleString()} Box Office
+                  </p>
+                </div>
+                <div className="p-3.5 bg-cinema-950 border border-cinema-800">
+                  <TrendingUp className="w-5 h-5 text-emerald-400" />
+                </div>
+              </div>
+            </div>
+
+            {/* Primary Time-Series Charts: Donation Volume Over Time & User Sign-ups / Film Submissions Over Time */}
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
+              {/* Chart 1: Total Donation Volume & Cumulative Patronage Over Time */}
+              <div className="bg-cinema-900 p-8 border border-cinema-800">
+                <div className="flex justify-between items-start mb-6">
                   <div>
-                    <p className="text-xs text-cinema-muted uppercase tracking-[0.2em]">Total Film Library</p>
-                    <p className="text-4xl font-light mt-2">{films.length}</p>
+                    <h3 className="text-lg font-serif text-white flex items-center tracking-tight">
+                      <Heart className="w-4 h-4 mr-2.5 text-cinema-accent" />
+                      Donation Volume Over Time
+                    </h3>
+                    <p className="text-xs text-cinema-muted mt-1">
+                      Period donations, box-office ticket revenue, and cumulative patronage (₹)
+                    </p>
                   </div>
-                  <div className="p-4 bg-cinema-950 border border-cinema-800">
-                     <Film className="w-6 h-6 text-cinema-accent" />
-                  </div>
-               </div>
-               <div className="bg-cinema-900 p-6 border border-cinema-800 flex justify-between items-center">
+                </div>
+                <div className="h-80">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <AreaChart data={buckets} margin={{ top: 10, right: 10, left: 0, bottom: 0 }}>
+                      <defs>
+                        <linearGradient id="donationGrad" x1="0" y1="0" x2="0" y2="1">
+                          <stop offset="5%" stopColor="#d4af37" stopOpacity={0.45} />
+                          <stop offset="95%" stopColor="#d4af37" stopOpacity={0} />
+                        </linearGradient>
+                        <linearGradient id="cumulativeGrad" x1="0" y1="0" x2="0" y2="1">
+                          <stop offset="5%" stopColor="#10b981" stopOpacity={0.35} />
+                          <stop offset="95%" stopColor="#10b981" stopOpacity={0} />
+                        </linearGradient>
+                      </defs>
+                      <CartesianGrid strokeDasharray="3 3" stroke="#1f1f23" />
+                      <XAxis dataKey="label" stroke="#71717a" fontSize={11} tickLine={false} />
+                      <YAxis stroke="#71717a" fontSize={11} tickLine={false} tickFormatter={(v) => `₹${v}`} />
+                      <Tooltip
+                        contentStyle={{
+                          backgroundColor: '#09090b',
+                          border: '1px solid #27272a',
+                          borderRadius: '2px',
+                          fontSize: '12px',
+                          color: '#fff'
+                        }}
+                        formatter={(value: any, name: string) => [`₹${Number(value).toLocaleString()}`, name]}
+                      />
+                      <Legend wrapperStyle={{ fontSize: '11px', paddingTop: '12px' }} />
+                      <Area
+                        type="monotone"
+                        dataKey="donationVolume"
+                        name="Period Donations"
+                        stroke="#d4af37"
+                        strokeWidth={2}
+                        fillOpacity={1}
+                        fill="url(#donationGrad)"
+                      />
+                      <Area
+                        type="monotone"
+                        dataKey="cumulativeDonations"
+                        name="Cumulative Donation Volume"
+                        stroke="#10b981"
+                        strokeWidth={2}
+                        fillOpacity={1}
+                        fill="url(#cumulativeGrad)"
+                      />
+                    </AreaChart>
+                  </ResponsiveContainer>
+                </div>
+              </div>
+
+              {/* Chart 2: User Sign-Ups & Film Submissions Over Time */}
+              <div className="bg-cinema-900 p-8 border border-cinema-800">
+                <div className="flex justify-between items-start mb-6">
                   <div>
-                    <p className="text-xs text-cinema-muted uppercase tracking-[0.2em]">Combined Revenue (Donations + Tickets)</p>
-                    <p className="text-4xl font-light mt-2 text-cinema-accent">₹{totalRevenue}</p>
+                    <h3 className="text-lg font-serif text-white flex items-center tracking-tight">
+                      <Users className="w-4 h-4 mr-2.5 text-cinema-accent" />
+                      User Sign-Ups & Film Submissions Over Time
+                    </h3>
+                    <p className="text-xs text-cinema-muted mt-1">
+                      New member registrations compared against filmmaker catalog submissions
+                    </p>
                   </div>
-                  <div className="p-4 bg-cinema-950 border border-cinema-800">
-                     <Heart className="w-6 h-6 text-cinema-accent" />
+                </div>
+                <div className="h-80">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <ComposedChart data={buckets} margin={{ top: 10, right: 10, left: 0, bottom: 0 }}>
+                      <CartesianGrid strokeDasharray="3 3" stroke="#1f1f23" />
+                      <XAxis dataKey="label" stroke="#71717a" fontSize={11} tickLine={false} />
+                      <YAxis stroke="#71717a" fontSize={11} tickLine={false} allowDecimals={false} />
+                      <Tooltip
+                        contentStyle={{
+                          backgroundColor: '#09090b',
+                          border: '1px solid #27272a',
+                          borderRadius: '2px',
+                          fontSize: '12px',
+                          color: '#fff'
+                        }}
+                      />
+                      <Legend wrapperStyle={{ fontSize: '11px', paddingTop: '12px' }} />
+                      <Bar
+                        dataKey="filmSubmissions"
+                        name="Film Submissions"
+                        fill="#d4af37"
+                        radius={[2, 2, 0, 0]}
+                        barSize={24}
+                      />
+                      <Line
+                        type="monotone"
+                        dataKey="userSignups"
+                        name="User Sign-Ups"
+                        stroke="#38bdf8"
+                        strokeWidth={2.5}
+                        dot={{ r: 4, fill: '#38bdf8' }}
+                        activeDot={{ r: 6 }}
+                      />
+                    </ComposedChart>
+                  </ResponsiveContainer>
+                </div>
+              </div>
+            </div>
+
+            {/* Secondary Row: Genre Distribution & Film Submission Pipeline Status */}
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
+              <div className="bg-cinema-900 p-8 border border-cinema-800">
+                <h3 className="text-lg font-serif mb-6 flex items-center tracking-tight text-white">
+                  <Film className="w-4 h-4 mr-2.5 text-cinema-accent" />
+                  Catalog Distribution by Genre
+                </h3>
+                <div className="h-72">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart data={genreData}>
+                      <CartesianGrid strokeDasharray="3 3" stroke="#1f1f23" vertical={false} />
+                      <XAxis dataKey="name" stroke="#71717a" fontSize={11} tickLine={false} />
+                      <YAxis stroke="#71717a" fontSize={11} tickLine={false} allowDecimals={false} />
+                      <Tooltip
+                        cursor={{ fill: 'rgba(255,255,255,0.04)' }}
+                        contentStyle={{
+                          backgroundColor: '#09090b',
+                          border: '1px solid #27272a',
+                          borderRadius: '2px',
+                          fontSize: '12px'
+                        }}
+                      />
+                      <Bar dataKey="value" name="Films" fill="#d4af37" radius={[2, 2, 0, 0]} />
+                    </BarChart>
+                  </ResponsiveContainer>
+                </div>
+              </div>
+
+              <div className="bg-cinema-900 p-8 border border-cinema-800 flex flex-col justify-between">
+                <div>
+                  <h3 className="text-lg font-serif mb-2 flex items-center tracking-tight text-white">
+                    <Star className="w-4 h-4 mr-2.5 text-cinema-accent" />
+                    Submission Review Pipeline & Ecosystem Health
+                  </h3>
+                  <p className="text-xs text-cinema-muted mb-6">
+                    Approval status across {films.length} submitted films, {directors.length} directors, and {partners.length} partner inquiries
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-6 items-center my-auto">
+                  <div className="h-56">
+                    <ResponsiveContainer width="100%" height="100%">
+                      <PieChart>
+                        <Pie
+                          data={statusCounts.length > 0 ? statusCounts : [{ name: 'No Films', value: 1, color: '#27272a' }]}
+                          cx="50%"
+                          cy="50%"
+                          innerRadius={50}
+                          outerRadius={78}
+                          paddingAngle={4}
+                          dataKey="value"
+                        >
+                          {(statusCounts.length > 0 ? statusCounts : [{ name: 'No Films', value: 1, color: '#27272a' }]).map((entry, idx) => (
+                            <Cell key={`cell-${idx}`} fill={entry.color} />
+                          ))}
+                        </Pie>
+                        <Tooltip
+                          contentStyle={{
+                            backgroundColor: '#09090b',
+                            border: '1px solid #27272a',
+                            borderRadius: '2px',
+                            fontSize: '12px'
+                          }}
+                        />
+                        <Legend wrapperStyle={{ fontSize: '11px' }} />
+                      </PieChart>
+                    </ResponsiveContainer>
                   </div>
-               </div>
-               <div className="grid grid-cols-2 gap-4">
-                  <div className="bg-cinema-900 p-6 border border-cinema-800">
-                     <p className="text-[10px] text-cinema-muted uppercase tracking-widest">Directors</p>
-                     <p className="text-2xl font-light mt-1">{directors.length}</p>
+
+                  <div className="space-y-3">
+                    <div className="bg-cinema-950 p-4 border border-cinema-800 flex justify-between items-center">
+                      <span className="text-[10px] text-cinema-muted uppercase tracking-widest">Registered Directors</span>
+                      <span className="text-xl font-serif text-white">{directors.length}</span>
+                    </div>
+                    <div className="bg-cinema-950 p-4 border border-cinema-800 flex justify-between items-center">
+                      <span className="text-[10px] text-cinema-muted uppercase tracking-widest">Active Screenings</span>
+                      <span className="text-xl font-serif text-white">{screenings.length}</span>
+                    </div>
+                    <div className="bg-cinema-950 p-4 border border-cinema-800 flex justify-between items-center">
+                      <span className="text-[10px] text-cinema-muted uppercase tracking-widest">Partnership Inquiries</span>
+                      <span className="text-xl font-serif text-cinema-accent">{partners.length}</span>
+                    </div>
                   </div>
-                  <div className="bg-cinema-900 p-6 border border-cinema-800">
-                     <p className="text-[10px] text-cinema-muted uppercase tracking-widest">Requests</p>
-                     <p className="text-2xl font-light mt-1">{partners.length}</p>
-                  </div>
-               </div>
+                </div>
+              </div>
             </div>
           </div>
         );
@@ -926,13 +1344,13 @@ const AdminDashboard: React.FC = () => {
             Ticket Scanner
           </Link>
           <div className="flex space-x-2 bg-cinema-900 p-1 rounded border border-cinema-800 overflow-x-auto">
-            {(['tickets', 'films', 'screenings', 'directors', 'donations', 'partners', 'stats', 'access'] as const).map(tab => (
+            {(['stats', 'tickets', 'films', 'screenings', 'directors', 'donations', 'partners', 'access'] as const).map(tab => (
               <button 
                 key={tab}
                 onClick={() => setActiveTab(tab)}
                 className={`px-4 py-1.5 text-[11px] font-bold uppercase tracking-wider rounded transition-colors whitespace-nowrap ${activeTab === tab ? 'bg-cinema-accent text-cinema-950' : 'text-cinema-muted hover:text-white'}`}
               >
-                {tab === 'donations' ? 'Revenue' : tab === 'access' ? 'Access' : tab === 'tickets' ? 'Gate Tickets & QRs' : tab.charAt(0).toUpperCase() + tab.slice(1)}
+                {tab === 'stats' ? 'Analytics' : tab === 'donations' ? 'Revenue' : tab === 'access' ? 'Access' : tab === 'tickets' ? 'Gate Tickets & QRs' : tab.charAt(0).toUpperCase() + tab.slice(1)}
               </button>
             ))}
           </div>

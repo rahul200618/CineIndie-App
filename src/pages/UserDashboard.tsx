@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { useAuth } from '../App';
-import { cineApi } from '../services/api';
+import { cineApi, isOfflineError, notifyOfflineMode, isBrowserOffline } from '../services/api';
 import { ITicket, IDonation, IFilm, IReview } from '../types';
 import FilmCard from '../components/FilmCard';
 import { Loader2, Ticket, Heart, Clock, LogOut, Film, MessageSquare, Star, Download, MapPin, Calendar as CalendarIcon, Map as MapIcon } from 'lucide-react';
@@ -39,7 +39,7 @@ const UserDashboard: React.FC = () => {
   const handleAddToCalendar = async (ticket: any) => {
     if (!accessToken) {
        alert("Please sign in or re-authenticate to add to your Google Calendar.");
-       await login();
+       await login(true);
        return;
     }
 
@@ -92,10 +92,14 @@ const UserDashboard: React.FC = () => {
     const fetchData = async () => {
       if (!user) return;
       setLoading(true);
+      if (isBrowserOffline()) {
+        notifyOfflineMode();
+      }
       try {
         const watchlistIds = await cineApi.users.getWatchlist(user._id);
-        const allFilms = await cineApi.films.getApproved();
-        const watchlistFilms = allFilms ? allFilms.filter((f: any) => watchlistIds ? watchlistIds.includes(f._id) : false) : [];
+        const allFilmsRes = await cineApi.films.getApproved();
+        const allFilms = Array.isArray(allFilmsRes) ? allFilmsRes : (allFilmsRes?.data || []);
+        const watchlistFilms = allFilms.filter((f: any) => watchlistIds ? watchlistIds.includes(f._id) : false);
         
         const donations = await cineApi.users.getDonations(user._id);
         const screenings = await cineApi.screenings.getApproved();
@@ -105,7 +109,7 @@ const UserDashboard: React.FC = () => {
         setData(prev => ({
           ...prev,
           donations: donations || [],
-          watchlist: watchlistFilms,
+          watchlist: watchlistFilms as IFilm[],
           reviews: userReviews || [],
           submissions: submissions || []
         }));
@@ -114,24 +118,38 @@ const UserDashboard: React.FC = () => {
         const { collection, query, where, onSnapshot } = await import('firebase/firestore');
         const { db } = await import('../services/firebase');
         const q = query(collection(db, 'bookings'), where('userId', '==', user._id));
-        unsubscribeTickets = onSnapshot(q, (snapshot) => {
-          const rtTickets = snapshot.docs.map(doc => ({ _id: doc.id, ...doc.data() }));
-          const hydratedTickets = rtTickets.map((t: any) => {
-            const s = screenings?.find((sc: any) => sc._id === t.screeningId);
-            return {
-              ...t,
-              filmTitle: s ? (s as any).filmTitle : t.filmTitle || 'Unknown Film',
-              venue: s ? (s as any).venue : t.venue || 'Unknown Venue',
-              date: s ? (s as any).date : t.date || undefined,
-              price: s ? (s as any).price : t.totalPrice || 0,
-              screeningRaw: s
-            };
-          });
-          setData(prev => ({ ...prev, tickets: hydratedTickets as ITicket[] }));
-        });
+        unsubscribeTickets = onSnapshot(
+          q,
+          (snapshot) => {
+            const rtTickets = snapshot.docs.map(doc => ({ _id: doc.id, ...doc.data() }));
+            const hydratedTickets = rtTickets.map((t: any) => {
+              const s = screenings?.find((sc: any) => sc._id === t.screeningId);
+              return {
+                ...t,
+                filmTitle: s ? (s as any).filmTitle : t.filmTitle || 'Unknown Film',
+                venue: s ? (s as any).venue : t.venue || 'Unknown Venue',
+                date: s ? (s as any).date : t.date || undefined,
+                price: s ? (s as any).price : t.totalPrice || 0,
+                screeningRaw: s
+              };
+            });
+            setData(prev => ({ ...prev, tickets: hydratedTickets as ITicket[] }));
+          },
+          (err) => {
+            if (isOfflineError(err)) {
+              notifyOfflineMode();
+            } else {
+              console.error("Tickets listener error:", err);
+            }
+          }
+        );
 
       } catch (err) {
-        console.error("Dashboard fetch failed:", err);
+        if (isOfflineError(err)) {
+          notifyOfflineMode();
+        } else {
+          console.error("Dashboard fetch failed:", err);
+        }
       } finally {
         setLoading(false);
       }
@@ -178,7 +196,11 @@ const UserDashboard: React.FC = () => {
                          await refreshUser();
                          setIsEditing(false);
                        } catch (err) {
-                         console.error(err);
+                         if (isOfflineError(err)) {
+                           notifyOfflineMode();
+                         } else {
+                           console.error(err);
+                         }
                        }
                      }}
                      className="bg-cinema-accent text-cinema-900 px-4 py-1 text-xs font-bold uppercase"

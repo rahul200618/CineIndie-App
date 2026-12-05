@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { useParams, Link } from 'react-router-dom';
-import { cineApi } from '../services/api';
+import { cineApi, isOfflineError, notifyOfflineMode, isBrowserOffline } from '../services/api';
 import { IFilm } from '../types';
 import { Heart, Share2, Loader2, Star, ThumbsUp, X, Languages, Image as ImageIcon, Play, PlayCircle, Coins, Download } from 'lucide-react';
 import { useAuth, useToast } from '../App';
@@ -34,10 +34,13 @@ const FilmDetail: React.FC = () => {
       if (id) {
         setLoading(true);
         setIsPlaying(false);
+        if (isBrowserOffline()) {
+          notifyOfflineMode();
+        }
         try {
           const filmData = await cineApi.films.getById(id);
           const allFilmsRes = await cineApi.films.getApproved();
-          const allFilms = Array.isArray(allFilmsRes) ? allFilmsRes : [];
+          const allFilms = Array.isArray(allFilmsRes) ? allFilmsRes : (allFilmsRes?.data || []);
           
           setFilm(filmData || null);
           if (filmData) {
@@ -57,7 +60,11 @@ const FilmDetail: React.FC = () => {
           
           setRelatedFilms(allFilms.filter((f: any) => f._id !== id).slice(0, 3));
         } catch (err) {
-          console.error("Error fetching film details:", err);
+          if (isOfflineError(err)) {
+            notifyOfflineMode();
+          } else {
+            console.error("Error fetching film details:", err);
+          }
         } finally {
           setLoading(false);
         }
@@ -72,12 +79,20 @@ const FilmDetail: React.FC = () => {
       return;
     }
     if (!film) return;
+    if (isBrowserOffline()) {
+      notifyOfflineMode();
+      return;
+    }
     try {
       const newList = await cineApi.users.toggleWatchlist(user._id, film._id);
       setIsInWatchlist(newList.includes(film._id));
       showToast(newList.includes(film._id) ? "Added to watchlist" : "Removed from watchlist", "success");
     } catch (err) {
-      console.error(err);
+      if (isOfflineError(err)) {
+        notifyOfflineMode();
+      } else {
+        console.error(err);
+      }
     }
   };
 
@@ -138,8 +153,12 @@ const FilmDetail: React.FC = () => {
         showToast("Thanks for your review!", "success");
       }
     } catch (err) {
-      console.error("Error posting review:", err);
-      showToast("Failed to post review", "error");
+      if (isOfflineError(err)) {
+        notifyOfflineMode();
+      } else {
+        console.error("Error posting review:", err);
+        showToast("Failed to post review", "error");
+      }
     } finally {
       setSubmittingReview(false);
       setIsWritingReview(false);
@@ -168,7 +187,11 @@ const FilmDetail: React.FC = () => {
     try {
       await cineApi.reviews.like(reviewId, user._id);
     } catch (err) {
-      console.error("Failed to like:", err);
+      if (isOfflineError(err)) {
+        notifyOfflineMode();
+      } else {
+        console.error("Failed to like:", err);
+      }
     }
   };
 
@@ -205,7 +228,11 @@ const FilmDetail: React.FC = () => {
     try {
       await cineApi.reviews.addComment(reviewId, newComment);
     } catch (err) {
-      console.error("Failed to post reply:", err);
+      if (isOfflineError(err)) {
+        notifyOfflineMode();
+      } else {
+        console.error("Failed to post reply:", err);
+      }
     }
   };
 

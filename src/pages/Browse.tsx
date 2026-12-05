@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { cineApi } from '../services/api';
+import { cineApi, isOfflineError, notifyOfflineMode, isBrowserOffline } from '../services/api';
 import { IFilm } from '../types';
 import FilmCard from '../components/FilmCard';
 import { FilmCardSkeleton } from '../components/Skeleton';
@@ -27,10 +27,24 @@ const Browse = () => {
   const observerTarget = useRef(null);
 
   useEffect(() => {
-    cineApi.films.getAll().then((res: any) => {
-      setFilms((Array.isArray(res) ? res : res?.data || []).filter((f: IFilm) => f.status === 'approved'));
-      setLoading(false);
-    });
+    if (isBrowserOffline()) {
+      notifyOfflineMode();
+    }
+    cineApi.films
+      .getAll()
+      .then((res: any) => {
+        setFilms((Array.isArray(res) ? res : res?.data || []).filter((f: IFilm) => f.status === 'approved'));
+      })
+      .catch((err: unknown) => {
+        if (isOfflineError(err)) {
+          notifyOfflineMode();
+        } else {
+          console.error('Failed to load browse collection:', err);
+        }
+      })
+      .finally(() => {
+        setLoading(false);
+      });
   }, []);
 
   const years = useMemo(() => ["All", ...Array.from(new Set(films.map(f => f.year).filter(Boolean))).sort().reverse()], [films]);

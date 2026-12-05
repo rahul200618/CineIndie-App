@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { cineApi } from '../services/api';
+import { cineApi, isOfflineError, notifyOfflineMode, isBrowserOffline } from '../services/api';
 import { ICollection } from '../types';
 import { Loader2 } from 'lucide-react';
 
@@ -9,11 +9,18 @@ const Collections: React.FC = () => {
 
   useEffect(() => {
     const fetch = async () => {
+      if (isBrowserOffline()) {
+        notifyOfflineMode();
+      }
       try {
         const data = await cineApi.collections.getAll();
         setCollections(data || []);
       } catch (err) {
-        console.error("Failed to load collections:", err);
+        if (isOfflineError(err)) {
+          notifyOfflineMode();
+        } else {
+          console.error("Failed to load collections:", err);
+        }
       } finally {
         setLoading(false);
       }

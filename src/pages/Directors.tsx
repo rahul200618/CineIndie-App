@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { cineApi } from '../services/api';
+import { cineApi, isOfflineError, notifyOfflineMode, isBrowserOffline } from '../services/api';
 import { Loader2 } from 'lucide-react';
 import { Link } from 'react-router-dom';
 
@@ -9,11 +9,18 @@ const Directors: React.FC = () => {
 
   useEffect(() => {
     const fetch = async () => {
+      if (isBrowserOffline()) {
+        notifyOfflineMode();
+      }
       try {
         const data = await cineApi.directors.getAll();
         setDirectors(data || []);
       } catch (err) {
-        console.error("Failed to load directors:", err);
+        if (isOfflineError(err)) {
+          notifyOfflineMode();
+        } else {
+          console.error("Failed to load directors:", err);
+        }
       } finally {
         setLoading(false);
       }

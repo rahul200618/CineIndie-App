@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { useParams, Link } from 'react-router-dom';
-import { cineApi } from '../services/api';
+import { cineApi, isOfflineError, notifyOfflineMode, isBrowserOffline } from '../services/api';
 import { IUser, IFilm, IReview } from '../types';
 import FilmCard from '../components/FilmCard';
 import { Loader2, Heart, Film, MessageSquare, User, Star } from 'lucide-react';
@@ -16,17 +16,18 @@ const PublicProfile: React.FC = () => {
         const fetchProfile = async () => {
             if (!id) return;
             setLoading(true);
+            if (isBrowserOffline()) {
+                notifyOfflineMode();
+            }
             try {
-                // In a real app we'd fetch the specific user by ID and check isPublic.
-                // We'll mock it slightly with dummy logic for the demo unless we find the user.
-                const allFilms = await cineApi.films.getApproved();
+                const allFilmsRes = await cineApi.films.getApproved();
+                const allFilms = Array.isArray(allFilmsRes) ? allFilmsRes : (allFilmsRes?.data || []);
                 const fetchedWatchlistIds = await cineApi.users.getWatchlist(id);
                 const userReviews = await cineApi.reviews.getByUserId(id);
 
-                setWatchlist(allFilms ? allFilms.filter(f => fetchedWatchlistIds?.includes(f._id)) : []);
+                setWatchlist(allFilms.filter((f: any) => fetchedWatchlistIds?.includes(f._id)) as IFilm[]);
                 setReviews(userReviews || []);
 
-                // Mock user details
                 setProfile({
                      _id: id,
                      name: 'Film Enthusiast',
@@ -36,7 +37,11 @@ const PublicProfile: React.FC = () => {
                      bio: 'Lover of indie cinema and late night screenings.'
                 });
             } catch (err) {
-                console.error(err);
+                if (isOfflineError(err)) {
+                    notifyOfflineMode();
+                } else {
+                    console.error(err);
+                }
             } finally {
                 setLoading(false);
             }

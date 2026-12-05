@@ -24,13 +24,63 @@ const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId); 
 export const auth = getAuth(app);
 
+let lastOfflineToastAt = 0;
+const OFFLINE_TOAST_COOLDOWN_MS = 6000;
+
+export function isBrowserOffline(): boolean {
+  return typeof navigator !== 'undefined' && navigator.onLine === false;
+}
+
+export function isOfflineError(error: unknown): boolean {
+  if (isBrowserOffline()) return true;
+  if (!error) return false;
+
+  const rawMessage =
+    error instanceof Error
+      ? `${error.message} ${(error as any).code || ''}`
+      : typeof error === 'object'
+      ? JSON.stringify(error)
+      : String(error);
+
+  const lower = rawMessage.toLowerCase();
+  return (
+    lower.includes('the client is offline') ||
+    lower.includes('client is offline') ||
+    lower.includes('offline') ||
+    lower.includes('unavailable') ||
+    lower.includes('network-request-failed') ||
+    lower.includes('failed to fetch') ||
+    lower.includes('networkerror') ||
+    lower.includes('could not reach cloud firestore backend')
+  );
+}
+
+export function notifyOfflineMode(
+  message: string = 'Offline Mode: You appear to be offline. Showing cached data.'
+): void {
+  if (typeof window === 'undefined') return;
+  const now = Date.now();
+  if (now - lastOfflineToastAt < OFFLINE_TOAST_COOLDOWN_MS) return;
+  lastOfflineToastAt = now;
+  window.dispatchEvent(
+    new CustomEvent('cineindie:offline', {
+      detail: { message }
+    })
+  );
+}
+
 // Validation check
 async function testConnection() {
+  if (isBrowserOffline()) {
+    notifyOfflineMode();
+    return;
+  }
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
   } catch (error) {
-    if(error instanceof Error && error.message.includes('the client is offline')) {
-      console.error("Please check your Firebase configuration.");
+    if (isOfflineError(error)) {
+      notifyOfflineMode();
+      return;
     }
     console.error("Firestore test connection error:", error);
   }

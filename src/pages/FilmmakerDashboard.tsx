@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useAuth } from '../App';
-import { cineApi } from '../services/api';
+import { cineApi, isOfflineError, notifyOfflineMode, isBrowserOffline } from '../services/api';
 import { IFilm } from '../types';
 import { Loader2, TrendingUp, Users, DollarSign, BarChart3, Film, PlayCircle, Eye } from 'lucide-react';
 import { BarChart, Bar, Cell, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid, AreaChart, Area } from 'recharts';
@@ -30,15 +30,20 @@ const FilmmakerDashboard = () => {
 
     useEffect(() => {
         const fetchFilms = async () => {
+            if (isBrowserOffline()) {
+                notifyOfflineMode();
+            }
             try {
                 if (user) {
                    const allFilms = await cineApi.films.getAll();
-                   // In a real app we query by user.uid = film.userId
-                   // For now, let's just grab the first 3 to simulate
-                   setFilms(allFilms.slice(0, 3));
+                   setFilms((allFilms || []).slice(0, 3));
                 }
             } catch (err) {
-                console.error(err);
+                if (isOfflineError(err)) {
+                    notifyOfflineMode();
+                } else {
+                    console.error(err);
+                }
             } finally {
                 setLoading(false);
             }

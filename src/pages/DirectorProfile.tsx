@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { useParams } from 'react-router-dom';
-import { cineApi } from '../services/api';
+import { cineApi, isOfflineError, notifyOfflineMode, isBrowserOffline } from '../services/api';
 import { IFilm } from '../types';
 import FilmCard from '../components/FilmCard';
 import { Loader2, Globe, Instagram, Film as FilmIcon, ArrowDownUp, Heart, Star } from 'lucide-react';
@@ -18,18 +18,26 @@ const DirectorProfile: React.FC = () => {
   useEffect(() => {
     const fetchData = async () => {
       if (id) {
+        if (isBrowserOffline()) {
+          notifyOfflineMode();
+        }
         try {
           const dirData = await cineApi.directors.getById(id);
           setDirector(dirData);
           
-          const allFilms = await cineApi.films.getApproved(); // Get only approved films for public directories
+          const allFilmsRes = await cineApi.films.getApproved();
+          const allFilms = Array.isArray(allFilmsRes) ? allFilmsRes : (allFilmsRes?.data || []);
           const directorFilms = allFilms.filter((f: any) => f.directorId === id || f.directorId?._id === id);
-          setFilms(directorFilms);
+          setFilms(directorFilms as IFilm[]);
 
           // Find some curated films (featured ones that aren't by this director)
-          setCuratedFilms(allFilms.filter(f => f.featured && f.directorId !== id).slice(0, 4));
+          setCuratedFilms(allFilms.filter((f: any) => f.featured && f.directorId !== id).slice(0, 4) as IFilm[]);
         } catch (err) {
-          console.error("Error fetching director data:", err);
+          if (isOfflineError(err)) {
+            notifyOfflineMode();
+          } else {
+            console.error("Error fetching director data:", err);
+          }
         }
       }
       setLoading(false);

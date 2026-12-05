@@ -11,7 +11,9 @@ import {
   type DocumentData,
   onSnapshot
 } from 'firebase/firestore';
-import { db, auth } from './firebase';
+import { db, auth, isOfflineError, notifyOfflineMode, isBrowserOffline } from './firebase';
+
+export { isOfflineError, notifyOfflineMode, isBrowserOffline };
 
 export enum OperationType {
   CREATE = 'create',
@@ -40,6 +42,10 @@ export interface FirestoreErrorInfo {
 }
 
 export function handleFirestoreError(error: unknown, operationType: OperationType, path: string | null) {
+  if (isOfflineError(error)) {
+    notifyOfflineMode();
+    return;
+  }
   const errInfo: FirestoreErrorInfo = {
     error: error instanceof Error ? error.message : String(error),
     authInfo: {
@@ -85,6 +91,7 @@ export const cineApi = {
         return snapshot.docs.map(mapDoc);
       } catch (error) {
         handleFirestoreError(error, OperationType.LIST, path);
+        return [];
       }
     },
     getApproved: async (lastVisible: any = null, pageSize: number = 20) => {
@@ -119,6 +126,7 @@ export const cineApi = {
         return mapDoc(snapshot);
       } catch (error) {
         handleFirestoreError(error, OperationType.GET, path);
+        return null;
       }
     },
     getWorkshops: async () => {
@@ -129,6 +137,7 @@ export const cineApi = {
         return snapshot.docs.map(mapDoc);
       } catch (error) {
         handleFirestoreError(error, OperationType.LIST, path);
+        return [];
       }
     },
     create: async (data: any) => {
@@ -171,6 +180,7 @@ export const cineApi = {
         return snapshot.docs.map(mapDoc);
       } catch (error) {
         handleFirestoreError(error, OperationType.LIST, path);
+        return [];
       }
     },
     getById: async (id: string) => {
@@ -181,6 +191,7 @@ export const cineApi = {
         return mapDoc(snapshot);
       } catch (error) {
         handleFirestoreError(error, OperationType.GET, path);
+        return null;
       }
     },
     findByName: async (name: string) => {
@@ -192,6 +203,7 @@ export const cineApi = {
         return mapDoc(snapshot.docs[0]);
       } catch (error) {
         handleFirestoreError(error, OperationType.GET, path);
+        return null;
       }
     },
     create: async (data: any) => {
@@ -235,6 +247,7 @@ export const cineApi = {
         return snapshot.docs.map(mapDoc);
       } catch (error) {
         handleFirestoreError(error, OperationType.LIST, path);
+        return [];
       }
     }
   },
@@ -246,6 +259,7 @@ export const cineApi = {
         return snapshot.docs.map(mapDoc);
       } catch (error) {
         handleFirestoreError(error, OperationType.LIST, path);
+        return [];
       }
     },
     getApproved: async () => {
@@ -256,6 +270,7 @@ export const cineApi = {
         return snapshot.docs.map(mapDoc);
       } catch (error) {
         handleFirestoreError(error, OperationType.LIST, path);
+        return [];
       }
     },
     create: async (data: any) => {
@@ -289,12 +304,16 @@ export const cineApi = {
         handleFirestoreError(error, OperationType.DELETE, path);
       }
     },
-    book: async (screeningId: string, seats: number, userId: string) => {
+    book: async (
+      screeningId: string,
+      seats: number,
+      userId: string,
+      metadata?: { seatNumbers?: string[]; transactionId?: string; totalPrice?: number }
+    ) => {
       const path = `screenings/${screeningId}`;
       try {
         const { runTransaction, doc, collection, serverTimestamp } = await import('firebase/firestore');
         const screeningRef = doc(db, 'screenings', screeningId);
-        const userRef = doc(db, 'users', userId);
         
         const ticketId = await runTransaction(db, async (transaction) => {
           const sfDoc = await transaction.get(screeningRef);
@@ -302,12 +321,21 @@ export const cineApi = {
             throw new Error("Screening does not exist!");
           }
 
-          const newBookedSeats = (sfDoc.data().bookedSeats || 0) + seats;
-          if (newBookedSeats > sfDoc.data().totalSeats) {
+          const sData = sfDoc.data();
+          const newBookedSeats = (sData.bookedSeats || 0) + seats;
+          if (newBookedSeats > sData.totalSeats) {
             throw new Error("Not enough seats available!");
           }
 
-          transaction.update(screeningRef, { bookedSeats: newBookedSeats });
+          const existingTaken: string[] = Array.isArray(sData.takenSeats) ? sData.takenSeats : [];
+          const updatedTaken = metadata?.seatNumbers
+            ? Array.from(new Set([...existingTaken, ...metadata.seatNumbers]))
+            : existingTaken;
+
+          transaction.update(screeningRef, {
+            bookedSeats: newBookedSeats,
+            ...(metadata?.seatNumbers ? { takenSeats: updatedTaken } : {})
+          });
           
           let bookingId = '';
           const newBookingRef = doc(collection(db, 'bookings'));
@@ -316,6 +344,13 @@ export const cineApi = {
             screeningId,
             userId,
             seats,
+            seatNumbers: metadata?.seatNumbers || [],
+            transactionId: metadata?.transactionId || bookingId,
+            totalPrice: metadata?.totalPrice ?? (sData.price || 0) * seats,
+            filmTitle: sData.filmTitle || 'Indie Screening',
+            venue: sData.venue || '',
+            city: sData.city || '',
+            date: sData.date || '',
             userName: auth.currentUser?.displayName || 'Unknown',
             userEmail: auth.currentUser?.email || '',
             createdAt: serverTimestamp(),
@@ -355,7 +390,7 @@ export const cineApi = {
         throw error;
       }
 
-      if (!ticketSnap.exists()) {
+      if (!ticketSnap || !ticketSnap.exists()) {
         throw new Error('Ticket not found.');
       }
       
@@ -373,7 +408,11 @@ export const cineApi = {
             screeningData = screeningSnap.data();
           }
         } catch (err) {
-          console.error("Could not fetch screening info", err);
+          if (isOfflineError(err)) {
+            notifyOfflineMode();
+          } else {
+            console.error("Could not fetch screening info", err);
+          }
         }
       }
 
@@ -398,7 +437,11 @@ export const cineApi = {
             }
           });
         } catch (err) {
-          console.error("Could not calculate screening stats", err);
+          if (isOfflineError(err)) {
+            notifyOfflineMode();
+          } else {
+            console.error("Could not calculate screening stats", err);
+          }
         }
       }
 
@@ -460,9 +503,18 @@ export const cineApi = {
     }
   },
   users: {
+    getAll: async () => {
+      const path = 'users';
+      try {
+        const snapshot = await getDocs(collection(db, path));
+        return snapshot.docs.map(mapDoc);
+      } catch (error) {
+        handleFirestoreError(error, OperationType.LIST, path);
+        return [];
+      }
+    },
     toggleWatchlist: async (userId: string, filmId: string) => {
       if (!userId) {
-        console.error("toggleWatchlist: userId is undefined");
         return [];
       }
       const path = `users/${userId}`;
@@ -484,6 +536,7 @@ export const cineApi = {
         return watchlist;
       } catch (error) {
         handleFirestoreError(error, OperationType.UPDATE, path);
+        return [];
       }
     },
     getWatchlist: async (userId: string) => {
@@ -495,6 +548,7 @@ export const cineApi = {
         return userSnap.data().watchlist || [];
       } catch (error) {
         handleFirestoreError(error, OperationType.GET, path);
+        return [];
       }
     },
     updateProfile: async (userId: string, data: { name: string }) => {
@@ -507,7 +561,6 @@ export const cineApi = {
     },
     recordDonation: async (userId: string, data: any) => {
       const pathSub = `users/${userId}/donations`;
-      const pathGlobal = `donations`;
       try {
         const donationData = {
           ...data,
@@ -533,11 +586,11 @@ export const cineApi = {
         return snapshot.docs.map(mapDoc);
       } catch (error) {
         handleFirestoreError(error, OperationType.LIST, path);
+        return [];
       }
     },
     updatePlaybackProgress: async (userId: string, filmId: string, time: number) => {
       if (!userId) return;
-      const path = `users/${userId}`;
       try {
         await setDoc(doc(db, 'users', userId), {
           progress: {
@@ -545,7 +598,11 @@ export const cineApi = {
           }
         }, { merge: true });
       } catch (err) {
-        console.error("Failed to save progress", err);
+        if (isOfflineError(err)) {
+          notifyOfflineMode();
+        } else {
+          console.error("Failed to save progress", err);
+        }
       }
     }
   },
@@ -602,6 +659,7 @@ export const cineApi = {
         return snapshot.docs.map(mapDoc);
       } catch (error) {
         handleFirestoreError(error, OperationType.LIST, path);
+        return [];
       }
     }
   },
@@ -613,6 +671,7 @@ export const cineApi = {
         return snapshot.docs.map(mapDoc);
       } catch (error) {
         handleFirestoreError(error, OperationType.LIST, path);
+        return [];
       }
     },
     add: async (uid: string, email: string) => {
@@ -732,6 +791,7 @@ export const cineApi = {
         return snapshot.docs.map(mapDoc);
       } catch (error) {
         handleFirestoreError(error, OperationType.LIST, path);
+        return [];
       }
     }
   },
@@ -761,7 +821,11 @@ export const cineApi = {
         });
         return await response.json();
       } catch (error) {
-        console.error("Welcome email error:", error);
+        if (isOfflineError(error)) {
+          notifyOfflineMode();
+        } else {
+          console.error("Welcome email error:", error);
+        }
       }
     },
     sendTicket: async (email: string, name: string, ticketDetails: any) => {
@@ -773,7 +837,11 @@ export const cineApi = {
         });
         return await response.json();
       } catch (error) {
-        console.error("Ticket email error:", error);
+        if (isOfflineError(error)) {
+          notifyOfflineMode();
+        } else {
+          console.error("Ticket email error:", error);
+        }
       }
     },
     sendDonation: async (email: string, name: string, amount: number) => {
@@ -785,7 +853,11 @@ export const cineApi = {
         });
         return await response.json();
       } catch (error) {
-        console.error("Donation email error:", error);
+        if (isOfflineError(error)) {
+          notifyOfflineMode();
+        } else {
+          console.error("Donation email error:", error);
+        }
       }
     }
   }

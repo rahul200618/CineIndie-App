@@ -1,6 +1,6 @@
 import React, { useEffect, useState, useRef } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
-import { cineApi } from '../services/api';
+import { cineApi, isOfflineError, notifyOfflineMode, isBrowserOffline } from '../services/api';
 import { useAuth } from '../App';
 import { IFilm } from '../types';
 import { X, Loader2, Heart, RotateCcw, MessageSquare, ShieldCheck, Users } from 'lucide-react';
@@ -37,11 +37,18 @@ const Player: React.FC = () => {
   useEffect(() => {
     const fetchFilm = async () => {
       if (id) {
+        if (isBrowserOffline()) {
+          notifyOfflineMode();
+        }
         try {
           const data = await cineApi.films.getById(id);
           setFilm(data || null);
         } catch (error) {
-          console.error("Error loading film:", error);
+          if (isOfflineError(error)) {
+            notifyOfflineMode();
+          } else {
+            console.error("Error loading film:", error);
+          }
         }
       }
       setLoading(false);

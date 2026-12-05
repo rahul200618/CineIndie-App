@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { cineApi } from '../services/api';
+import { cineApi, isOfflineError, notifyOfflineMode, isBrowserOffline } from '../services/api';
 import { IScreening } from '../types';
 import { MapPin, Calendar, Loader2, Armchair, X, Check } from 'lucide-react';
 import { useAuth, useToast } from '../App';
@@ -26,6 +26,9 @@ const Screenings: React.FC = () => {
   const { showToast } = useToast();
 
   const fetchScreenings = async () => {
+    if (isBrowserOffline()) {
+      notifyOfflineMode();
+    }
     try {
       const data = await cineApi.screenings.getApproved();
       if (data) {
@@ -35,8 +38,12 @@ const Screenings: React.FC = () => {
         setCities(['All Cities', ...uniqueCities]);
       }
     } catch (err) {
-      console.error(err);
-      showToast('Failed to load screenings', 'error');
+      if (isOfflineError(err)) {
+        notifyOfflineMode();
+      } else {
+        console.error(err);
+        showToast('Failed to load screenings', 'error');
+      }
     }
   };
 
@@ -175,8 +182,12 @@ const Screenings: React.FC = () => {
         showToast("Booking cancelled.", "info");
         return;
       }
-      console.error(err);
-      showToast("Booking failed. Please try again.", "error");
+      if (isOfflineError(err)) {
+        notifyOfflineMode("Offline Mode: Ticket booking requires an active connection.");
+      } else {
+        console.error(err);
+        showToast("Booking failed. Please try again.", "error");
+      }
     } finally {
       setLoadingBooking(null);
     }

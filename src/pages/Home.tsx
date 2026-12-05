@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useRef } from 'react';
-import { cineApi } from '../services/api';
+import { cineApi, isOfflineError, notifyOfflineMode, isBrowserOffline } from '../services/api';
 import { IFilm, UserRole } from '../types';
 import FilmCard from '../components/FilmCard';
 import { Plus, Check, Film, Sparkles } from 'lucide-react';
@@ -41,23 +41,28 @@ const Home: React.FC = () => {
   useEffect(() => {
     document.title = "CineIndie | Curated Independent Cinema";
     const fetchFilms = async () => {
+      if (isBrowserOffline()) {
+        notifyOfflineMode();
+      }
       try {
         let resp = await cineApi.films.getApproved(null, 10);
         let data = resp.data;
         let pagedLastDoc = resp.lastDoc;
         
-        // Auto-seed the database if it's completely empty
-        if ((!data || data.length === 0) && user && user.role === UserRole.ADMIN) {
-           console.log("Database is empty. Running auto-seeder to inject original data...");
+        // Auto-seed the database if it's completely empty and online
+        if ((!data || data.length === 0) && user && user.role === UserRole.ADMIN && !isBrowserOffline()) {
            setLoading(true);
            try {
               await seedDatabase();
               resp = await cineApi.films.getApproved(null, 10);
               data = resp.data;
               pagedLastDoc = resp.lastDoc;
-              console.log("Database successfully seeded!");
            } catch (seedErr) {
-              console.error("Auto-seeding failed. Please ensure you have admin access or firestore rules are correct.", seedErr);
+              if (isOfflineError(seedErr)) {
+                notifyOfflineMode();
+              } else {
+                console.error("Auto-seeding failed. Please ensure you have admin access or firestore rules are correct.", seedErr);
+              }
            }
         }
 
@@ -66,7 +71,7 @@ const Home: React.FC = () => {
           setLastDoc(pagedLastDoc);
           setHasMore(data.length === 10);
           
-          if (user && user.watchlist && user.watchlist.length > 0) {
+          if (user && user.watchlist && user.watchlist.length > 0 && !isBrowserOffline()) {
             setLoadingRecommendations(true);
             const recommendedIds = await generateForYouFeed(user.watchlist, data);
             const rFilms = data.filter((f: any) => recommendedIds.includes(f._id));
@@ -77,7 +82,11 @@ const Home: React.FC = () => {
           setHasMore(false);
         }
       } catch (err) {
-        console.error("Failed to load films:", err);
+        if (isOfflineError(err)) {
+          notifyOfflineMode();
+        } else {
+          console.error("Failed to load films:", err);
+        }
       } finally {
         setLoading(false);
       }
@@ -87,6 +96,10 @@ const Home: React.FC = () => {
 
   const loadMoreFilms = async () => {
     if (!lastDoc || !hasMore || loadingMore) return;
+    if (isBrowserOffline()) {
+      notifyOfflineMode();
+      return;
+    }
     setLoadingMore(true);
     try {
       const resp = await cineApi.films.getApproved(lastDoc, 10);
@@ -100,7 +113,11 @@ const Home: React.FC = () => {
         setHasMore(false);
       }
     } catch (err) {
-      console.error("Failed to load more films:", err);
+      if (isOfflineError(err)) {
+        notifyOfflineMode();
+      } else {
+        console.error("Failed to load more films:", err);
+      }
     } finally {
       setLoadingMore(false);
     }
@@ -112,8 +129,10 @@ const Home: React.FC = () => {
         navigate('/login');
         return;
     }
-    // We'll implement this in cineApi properly. For now we use the existing userService if it exists
-    // actually, let's just use useToast to say "Coming soon" or similar if not implemented.
+    if (isBrowserOffline()) {
+        notifyOfflineMode("Offline Mode: Watchlist changes require an active connection.");
+        return;
+    }
     try {
        const newList = await cineApi.users.toggleWatchlist(user._id, filmId) as string[];
        await refreshUser();
@@ -121,8 +140,12 @@ const Home: React.FC = () => {
        const isAdded = newList.includes(filmId);
        showToast(isAdded ? "Added to watchlist" : "Removed from watchlist", "success");
     } catch (err) {
-       console.error("Watchlist error:", err);
-       showToast("Could not update watchlist.", "error");
+       if (isOfflineError(err)) {
+         notifyOfflineMode();
+       } else {
+         console.error("Watchlist error:", err);
+         showToast("Could not update watchlist.", "error");
+       }
     }
   };
 

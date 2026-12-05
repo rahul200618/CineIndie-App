@@ -1,10 +1,19 @@
 import React, { useState, useEffect, createContext, useContext } from 'react';
 import { HashRouter, Routes, Route, Navigate, useLocation, Link } from 'react-router-dom';
 import { IUser, UserRole, AuthState } from './types';
-import { auth, db } from './services/firebase';
-import { onAuthStateChanged, signOut, GoogleAuthProvider, signInWithPopup } from 'firebase/auth';
+import { auth, db, isOfflineError, notifyOfflineMode, isBrowserOffline } from './services/firebase';
+import {
+  onAuthStateChanged,
+  signOut,
+  GoogleAuthProvider,
+  signInWithPopup,
+  signInWithEmailAndPassword,
+  createUserWithEmailAndPassword,
+  updateProfile,
+  sendPasswordResetEmail
+} from 'firebase/auth';
 import { doc, getDoc } from 'firebase/firestore';
-import { Film, Ticket, User, Menu, X, Shield, LogIn, Search } from 'lucide-react';
+import { Film, Ticket, User, Menu, X, Shield, LogIn, Search, WifiOff } from 'lucide-react';
 
 // Pages
 import Home from './pages/Home';
@@ -54,6 +63,11 @@ export const useToast = () => {
 // --- Auth Context ---
 interface AuthStateContext extends AuthState {
   accessToken: string | null;
+  isOffline: boolean;
+  login: (requestCalendarScope?: boolean) => Promise<void>;
+  loginWithEmail: (email: string, password: string) => Promise<void>;
+  signupWithEmail: (name: string, email: string, password: string) => Promise<void>;
+  resetPassword: (email: string) => Promise<void>;
 }
 
 const AuthContext = createContext<AuthStateContext | null>(null);
@@ -75,10 +89,64 @@ const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => 
   const [user, setUser] = useState<any | null>(null);
   const [loading, setLoading] = useState(true);
   const [accessToken, setAccessToken] = useState<string | null>(null);
+  const [isOffline, setIsOffline] = useState<boolean>(() => isBrowserOffline());
+  const { showToast } = useToast();
+
+  useEffect(() => {
+    if (isBrowserOffline()) {
+      setIsOffline(true);
+      showToast('Offline Mode: You are currently offline. Showing cached content.', 'offline');
+    }
+
+    const handleOffline = () => {
+      setIsOffline(true);
+      showToast('Offline Mode: Connection lost. Using local cached data.', 'offline');
+    };
+
+    const handleOnline = () => {
+      setIsOffline(false);
+      showToast('Connection restored. Back online.', 'info');
+    };
+
+    const handleCustomOffline = (event: Event) => {
+      setIsOffline(true);
+      const customEvent = event as CustomEvent<{ message?: string }>;
+      showToast(
+        customEvent.detail?.message || 'Offline Mode: Using local cached data.',
+        'offline'
+      );
+    };
+
+    window.addEventListener('offline', handleOffline);
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('cineindie:offline', handleCustomOffline);
+
+    return () => {
+      window.removeEventListener('offline', handleOffline);
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('cineindie:offline', handleCustomOffline);
+    };
+  }, []);
 
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (firebaseUser: any) => {
       if (firebaseUser) {
+        if (isBrowserOffline()) {
+          setIsOffline(true);
+          notifyOfflineMode('Offline Mode: Signed in with cached session.');
+          setUser({
+            _id: firebaseUser.uid,
+            uid: firebaseUser.uid,
+            email: firebaseUser.email,
+            name: firebaseUser.displayName || (firebaseUser.email ? firebaseUser.email.split('@')[0] : 'User'),
+            role: (firebaseUser.email === 'rahul.a@atriauniversity.edu.in' || firebaseUser.email === 'rahuldheeraj.anil@gmail.com') ? UserRole.ADMIN : UserRole.USER,
+            watchlist: []
+          });
+          setAccessToken(cachedAccessToken);
+          setLoading(false);
+          return;
+        }
+
         // Fetch user data from firestore for profile/watchlist
         try {
           const userDocRef = doc(db, 'users', firebaseUser.uid);
@@ -109,7 +177,7 @@ const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => 
             _id: firebaseUser.uid,
             uid: firebaseUser.uid, 
             email: firebaseUser.email,
-            name: firebaseUser.displayName || (firebaseUser.email ? firebaseUser.email.split('@')[0] : 'User'),
+            name: firebaseUser.displayName || firestoreData.name || (firebaseUser.email ? firebaseUser.email.split('@')[0] : 'User'),
             role: (firebaseUser.email === 'rahul.a@atriauniversity.edu.in' || firebaseUser.email === 'rahuldheeraj.anil@gmail.com') ? UserRole.ADMIN : UserRole.USER,
             ...firestoreData,
           };
@@ -122,13 +190,18 @@ const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => 
           // Only use the cached token if available
           setAccessToken(cachedAccessToken);
         } catch (err) {
-          console.error("Error fetching user profile:", err);
+          if (isOfflineError(err)) {
+            setIsOffline(true);
+            notifyOfflineMode('Offline Mode: Using cached profile data.');
+          } else {
+            console.error("Error fetching user profile:", err);
+          }
           // Fallback to basic auth data
           setUser({
             _id: firebaseUser.uid,
             uid: firebaseUser.uid,
             email: firebaseUser.email,
-            name: firebaseUser.displayName || 'User',
+            name: firebaseUser.displayName || (firebaseUser.email ? firebaseUser.email.split('@')[0] : 'User'),
             role: (firebaseUser.email === 'rahul.a@atriauniversity.edu.in' || firebaseUser.email === 'rahuldheeraj.anil@gmail.com') ? UserRole.ADMIN : UserRole.USER,
             watchlist: []
           });
@@ -144,23 +217,77 @@ const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => 
     return () => unsubscribe();
   }, []);
 
-  const login = async () => {
+  const login = async (requestCalendarScope: boolean = false) => {
     const provider = new GoogleAuthProvider();
-    provider.addScope('https://www.googleapis.com/auth/calendar.events');
-    try {
-      const result = await signInWithPopup(auth, provider);
-      const credential = GoogleAuthProvider.credentialFromResult(result);
-      if (credential?.accessToken) {
-         cachedAccessToken = credential.accessToken;
-         setAccessToken(cachedAccessToken);
-      }
-    } catch (err: any) {
-      if (err.code === 'auth/cancelled-popup-request' || err.code === 'auth/popup-closed-by-user') {
-        // Ignore user cancellation
-        return;
-      }
-      throw err;
+    provider.setCustomParameters({ prompt: 'select_account' });
+    if (requestCalendarScope) {
+      provider.addScope('https://www.googleapis.com/auth/calendar.events');
     }
+    const result = await signInWithPopup(auth, provider);
+    const credential = GoogleAuthProvider.credentialFromResult(result);
+    if (credential?.accessToken) {
+      cachedAccessToken = credential.accessToken;
+      setAccessToken(cachedAccessToken);
+    }
+  };
+
+  const loginWithEmail = async (email: string, password: string) => {
+    await signInWithEmailAndPassword(auth, email.trim(), password);
+  };
+
+  const signupWithEmail = async (name: string, email: string, password: string) => {
+    const trimmedEmail = email.trim();
+    const trimmedName = name.trim() || trimmedEmail.split('@')[0];
+    const cred = await createUserWithEmailAndPassword(auth, trimmedEmail, password);
+    await updateProfile(cred.user, { displayName: trimmedName });
+
+    try {
+      const { setDoc } = await import('firebase/firestore');
+      await setDoc(
+        doc(db, 'users', cred.user.uid),
+        {
+          uid: cred.user.uid,
+          email: trimmedEmail,
+          name: trimmedName,
+          role:
+            trimmedEmail === 'rahul.a@atriauniversity.edu.in' ||
+            trimmedEmail === 'rahuldheeraj.anil@gmail.com'
+              ? UserRole.ADMIN
+              : UserRole.USER,
+          watchlist: [],
+          createdAt: new Date()
+        },
+        { merge: true }
+      );
+    } catch (e) {
+      if (isOfflineError(e)) {
+        setIsOffline(true);
+        notifyOfflineMode('Offline Mode: Profile will sync when back online.');
+      } else {
+        console.error("Failed to create Firestore user profile during signup:", e);
+      }
+    }
+
+    setUser((prev: any) =>
+      prev
+        ? { ...prev, name: trimmedName }
+        : {
+            _id: cred.user.uid,
+            uid: cred.user.uid,
+            email: trimmedEmail,
+            name: trimmedName,
+            role:
+              trimmedEmail === 'rahul.a@atriauniversity.edu.in' ||
+              trimmedEmail === 'rahuldheeraj.anil@gmail.com'
+                ? UserRole.ADMIN
+                : UserRole.USER,
+            watchlist: []
+          }
+    );
+  };
+
+  const resetPassword = async (email: string) => {
+    await sendPasswordResetEmail(auth, email.trim());
   };
 
   const logout = async () => {
@@ -171,6 +298,11 @@ const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => 
 
   const refreshUser = async () => {
     if (auth.currentUser) {
+      if (isBrowserOffline()) {
+        setIsOffline(true);
+        notifyOfflineMode();
+        return;
+      }
       try {
         const userDoc = await getDoc(doc(db, 'users', auth.currentUser.uid));
         if (userDoc.exists()) {
@@ -180,13 +312,31 @@ const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => 
           }));
         }
       } catch (err) {
-        console.error("Error refreshing user:", err);
+        if (isOfflineError(err)) {
+          setIsOffline(true);
+          notifyOfflineMode();
+        } else {
+          console.error("Error refreshing user:", err);
+        }
       }
     }
   };
 
   return (
-    <AuthContext.Provider value={{ user, isAuthenticated: !!user, login, logout, refreshUser, accessToken }}>
+    <AuthContext.Provider
+      value={{
+        user,
+        isAuthenticated: !!user,
+        isOffline,
+        login,
+        loginWithEmail,
+        signupWithEmail,
+        resetPassword,
+        logout,
+        refreshUser,
+        accessToken
+      }}
+    >
       {!loading && children}
     </AuthContext.Provider>
   );
@@ -194,7 +344,7 @@ const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => 
 
 // Layout Components
 const Navbar = () => {
-  const { user, logout } = useAuth();
+  const { user, logout, isOffline } = useAuth();
   const location = useLocation();
   const [isMenuOpen, setIsMenuOpen] = useState(false);
   const [isSearchOpen, setIsSearchOpen] = useState(false);
@@ -226,6 +376,12 @@ const Navbar = () => {
             </div>
 
             <div className="flex items-center space-x-6">
+              {isOffline && (
+                <span className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded border border-amber-500/30 bg-amber-500/10 text-amber-300 text-[10px] uppercase tracking-widest font-semibold">
+                  <WifiOff className="w-3 h-3" />
+                  Offline Mode
+                </span>
+              )}
               <button onClick={() => setIsSearchOpen(true)} className="text-cinema-muted hover:text-white">
                 <Search className="w-5 h-5" />
               </button>
@@ -367,8 +523,17 @@ const App = () => {
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
   const showToast = (message: string, type: ToastType) => {
-    const id = Math.random().toString(36).substr(2, 9);
-    setToasts((prev) => [...prev, { id, message, type }]);
+    setToasts((prev) => {
+      // Prevent duplicate Offline Mode toasts from stacking
+      if (type === 'offline' || message.toLowerCase().includes('offline mode')) {
+        const existingOffline = prev.some(
+          (t) => t.type === 'offline' || t.message.toLowerCase().includes('offline mode')
+        );
+        if (existingOffline) return prev;
+      }
+      const id = Math.random().toString(36).substring(2, 11);
+      return [...prev, { id, message, type }];
+    });
   };
 
   const removeToast = (id: string) => {
@@ -376,8 +541,8 @@ const App = () => {
   };
 
   return (
-    <AuthProvider>
-      <ToastContext.Provider value={{ showToast }}>
+    <ToastContext.Provider value={{ showToast }}>
+      <AuthProvider>
         <HashRouter>
           <ScrollToTop />
           <div className="min-h-screen bg-cinema-950 text-cinema-text flex flex-col">
@@ -455,8 +620,8 @@ const App = () => {
             <GeminiBot />
           </div>
         </HashRouter>
-      </ToastContext.Provider>
-    </AuthProvider>
+      </AuthProvider>
+    </ToastContext.Provider>
   );
 };
 

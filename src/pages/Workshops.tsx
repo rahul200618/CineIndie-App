@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { cineApi } from '../services/api';
+import { cineApi, isOfflineError, notifyOfflineMode, isBrowserOffline } from '../services/api';
 import { IFilm } from '../types';
 import FilmCard from '../components/FilmCard';
 import { Loader2, GraduationCap } from 'lucide-react';
@@ -12,11 +12,18 @@ const Workshops: React.FC = () => {
 
   useEffect(() => {
     const fetch = async () => {
+      if (isBrowserOffline()) {
+        notifyOfflineMode();
+      }
       try {
         const data = await cineApi.films.getWorkshops();
         setWorkshops((data as any) || []);
       } catch (err) {
-        showToast('Failed to load workshops', 'error');
+        if (isOfflineError(err)) {
+          notifyOfflineMode();
+        } else {
+          showToast('Failed to load workshops', 'error');
+        }
       } finally {
         setLoading(false);
       }

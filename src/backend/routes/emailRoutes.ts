@@ -35,6 +35,32 @@ router.post("/send-welcome", async (req, res) => {
   res.status(200).json({ success: true, message: "Welcome email processed." });
 });
 
+router.post("/send-welcome", async (req, res) => {
+  const { email, name } = req.body;
+  if (!email) return res.status(400).json({ error: "Email is required" });
+
+  if (process.env.RESEND_API_KEY) {
+    try {
+      await resend.emails.send({
+        from: FROM_EMAIL,
+        to: email,
+        subject: 'Welcome to CineIndie Arthouse',
+        html: `
+        <div style="font-family: sans-serif; max-width: 600px; margin: 0 auto; background-color: #050505; color: #f5f5f5; padding: 40px; border: 1px solid #1a1a1a;">
+            <h1 style="color: #d4af37; font-size: 24px; text-transform: uppercase; letter-spacing: 2px;">CineIndie</h1>
+            <h2 style="font-size: 20px; font-weight: normal; margin-bottom: 20px;">Welcome, ${name || 'Cinema Lover'}</h2>
+            <p style="color: #a3a3a3; line-height: 1.6;">Your CineIndie account is now active. Explore curated independent films, book seats for offline screenings, and directly support independent filmmakers.</p>
+        </div>
+        `
+      });
+    } catch (e) {
+      console.error("[EMAIL ERROR]", e);
+    }
+  }
+
+  res.status(200).json({ success: true, message: "Welcome email processed." });
+});
+
 router.post("/send-newsletter", async (req, res) => {
   const { email } = req.body;
   if (!email) return res.status(400).json({ error: "Email is required" });
