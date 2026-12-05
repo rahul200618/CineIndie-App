@@ -582,6 +582,16 @@ export const cineApi = {
         handleFirestoreError(error, OperationType.LIST, path);
         return [];
       }
+    },
+    toggleCheckIn: async (bookingId: string, checkedIn: boolean) => {
+      const path = `bookings/${bookingId}`;
+      try {
+        const { updateDoc, doc } = await import('firebase/firestore');
+        await updateDoc(doc(db, 'bookings', bookingId), { checkedIn });
+        return { _id: bookingId, checkedIn };
+      } catch (error) {
+        handleFirestoreError(error, OperationType.UPDATE, path);
+      }
     }
   },
   donations: {

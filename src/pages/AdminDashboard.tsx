@@ -3,10 +3,11 @@ import { Link } from 'react-router-dom';
 import { cineApi } from '../services/api';
 import { IFilm, FilmStatus, IScreening } from '../types';
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer } from 'recharts';
-import { Film, Users, Plus, Trash2, Check, X, Clock, Database, Heart, Star } from 'lucide-react';
+import { Film, Users, Plus, Trash2, Check, X, Clock, Database, Heart, Star, Search, QrCode, Download, RefreshCw } from 'lucide-react';
 import { useToast } from '../App';
 import ConfirmModal from '../components/ConfirmModal';
 import UploadFilmModal from '../components/UploadFilmModal';
+import HostScreeningModal from '../components/HostScreeningModal';
 import { seedDatabase } from '../services/seeder';
 
 const AdminDashboard: React.FC = () => {
@@ -25,8 +26,18 @@ const AdminDashboard: React.FC = () => {
   const [filmPage, setFilmPage] = useState(1);
   const filmsPerPage = 10;
 
+  // Ticket Filter & QR Modal State
+  const [ticketSearch, setTicketSearch] = useState('');
+  const [ticketStatusFilter, setTicketStatusFilter] = useState<'all' | 'available' | 'scanned'>('all');
+  const [qrModalBooking, setQrModalBooking] = useState<any | null>(null);
+  const [qrDataUrl, setQrDataUrl] = useState<string>('');
+
   // Modal States
   const [isUploadModalOpen, setIsUploadModalOpen] = useState(false);
+  const [isCreateScreeningOpen, setIsCreateScreeningOpen] = useState(false);
+  const [isAddDirectorOpen, setIsAddDirectorOpen] = useState(false);
+  const [newDirector, setNewDirector] = useState({ name: '', bio: '', photoUrl: '', verified: true });
+
   const [confirmModalState, setConfirmModalState] = useState<{
     isOpen: boolean;
     type: 'films' | 'directors' | 'screenings' | 'admins' | null;
@@ -54,7 +65,7 @@ const AdminDashboard: React.FC = () => {
         const donationData = await cineApi.donations.getAll();
         setDonations(donationData || []);
       }
-      if (activeTab === 'screenings') {
+      if (activeTab === 'screenings' || activeTab === 'tickets' || activeTab === 'stats') {
         const screeningData = await cineApi.screenings.getAll();
         setScreenings(screeningData || []);
       }
@@ -62,7 +73,7 @@ const AdminDashboard: React.FC = () => {
         const adminData = await cineApi.admins.getAll();
         setAdmins(adminData || []);
       }
-      if (activeTab === 'tickets' || activeTab === 'stats') {
+      if (activeTab === 'tickets' || activeTab === 'donations' || activeTab === 'stats') {
         const bookingsData = await cineApi.bookings.getAll();
         setBookings(bookingsData || []);
       }
@@ -78,14 +89,14 @@ const AdminDashboard: React.FC = () => {
 
     let unsubscribeBookings: (() => void) | undefined;
 
-    if (activeTab === 'tickets' || activeTab === 'stats') {
+    if (activeTab === 'tickets' || activeTab === 'stats' || activeTab === 'donations') {
       const setupRealtime = async () => {
         try {
           const { collection, onSnapshot } = await import('firebase/firestore');
           const { db } = await import('../services/firebase');
           unsubscribeBookings = onSnapshot(collection(db, 'bookings'), (snapshot) => {
-             const rtBookings = snapshot.docs.map(doc => ({ _id: doc.id, ...doc.data() }));
-             setBookings(rtBookings);
+            const rtBookings = snapshot.docs.map(doc => ({ _id: doc.id, ...doc.data() }));
+            setBookings(rtBookings);
           });
         } catch (err) {
           console.error("Realtime bookings error:", err);
@@ -101,6 +112,67 @@ const AdminDashboard: React.FC = () => {
     };
   }, [activeTab]);
 
+  const openQrModal = async (booking: any) => {
+    setQrModalBooking(booking);
+    setQrDataUrl('');
+    try {
+      const QRCode = await import('qrcode');
+      const url = await QRCode.default.toDataURL(booking._id || '', {
+        width: 240,
+        margin: 2,
+        color: { dark: '#000000', light: '#ffffff' }
+      });
+      setQrDataUrl(url);
+    } catch (err) {
+      console.error("QR generation error:", err);
+      showToast("Failed to generate QR code preview", "error");
+    }
+  };
+
+  const handleToggleTicketCheckIn = async (booking: any) => {
+    try {
+      const nextStatus = !booking.checkedIn;
+      await cineApi.bookings.toggleCheckIn(booking._id, nextStatus);
+      showToast(
+        nextStatus ? `Ticket ${booking._id.substring(0, 6)}... marked as Scanned` : `Ticket ${booking._id.substring(0, 6)}... reset to Available`,
+        'success'
+      );
+      if (qrModalBooking && qrModalBooking._id === booking._id) {
+        setQrModalBooking({ ...qrModalBooking, checkedIn: nextStatus });
+      }
+    } catch (err) {
+      console.error(err);
+      showToast("Failed to update ticket status", "error");
+    }
+  };
+
+  const handleExportTicketsCsv = () => {
+    if (bookings.length === 0) return;
+    const headers = ['Ticket ID', 'Guest Name', 'Guest Email', 'Film Title', 'Venue', 'City', 'Date', 'Seats', 'Seat Numbers', 'Total Paid (INR)', 'Status'];
+    const rows = bookings.map(b => [
+      b._id,
+      `"${(b.userName || 'Guest').replace(/"/g, '""')}"`,
+      b.userEmail || '',
+      `"${(b.filmTitle || 'Indie Screening').replace(/"/g, '""')}"`,
+      `"${(b.venue || '').replace(/"/g, '""')}"`,
+      `"${(b.city || '').replace(/"/g, '""')}"`,
+      b.date || '',
+      b.seats || 1,
+      `"${Array.isArray(b.seatNumbers) ? b.seatNumbers.join(' ') : ''}"`,
+      b.totalPrice || 0,
+      b.checkedIn ? 'SCANNED' : 'AVAILABLE'
+    ]);
+    const csvContent = [headers.join(','), ...rows.map(r => r.join(','))].join('\n');
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.setAttribute('download', `cineindie-gate-tickets-${new Date().toISOString().slice(0, 10)}.csv`);
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+  };
+
   const handleSeed = async () => {
     if (isSeeding) return;
     setIsSeeding(true);
@@ -114,6 +186,21 @@ const AdminDashboard: React.FC = () => {
       showToast(`Seeding failed. Please check permissions.`, 'error');
     } finally {
       setIsSeeding(false);
+    }
+  };
+
+  const handleCreateDirector = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newDirector.name.trim()) return;
+    try {
+      await cineApi.directors.create(newDirector);
+      showToast('Director added to roster.', 'success');
+      setNewDirector({ name: '', bio: '', photoUrl: '', verified: true });
+      setIsAddDirectorOpen(false);
+      fetchData();
+    } catch (err) {
+      console.error(err);
+      showToast('Failed to add director.', 'error');
     }
   };
 
@@ -158,10 +245,9 @@ const AdminDashboard: React.FC = () => {
   const handleSetFeaturedFilm = async (id: string, currentStatus: boolean) => {
     try {
       if (!currentStatus) {
-        // Find existing featured film and turn it off (optional depending on if there can be multiple, but we'll do an API-level toggle if only one is allowed. Since it's a field on the document, we'll just toggle it)
         const oldFeatured = films.find(f => f.featured);
         if (oldFeatured && oldFeatured._id) {
-            await cineApi.films.update(oldFeatured._id, { featured: false });
+          await cineApi.films.update(oldFeatured._id, { featured: false });
         }
       }
       await cineApi.films.update(id, { featured: !currentStatus });
@@ -229,7 +315,7 @@ const AdminDashboard: React.FC = () => {
                     <div key={film._id} className="bg-cinema-900 p-6 flex justify-between items-center border border-cinema-800 hover:border-cinema-700 transition-colors">
                       <div className="flex items-start space-x-6">
                         <div className="w-20 h-28 bg-cinema-950 flex-shrink-0 border border-cinema-800 overflow-hidden">
-                          <img src={film.thumbnailUrl} alt="" className="w-full h-full object-cover opacity-80"  referrerPolicy="no-referrer" />
+                          <img src={film.thumbnailUrl} alt="" className="w-full h-full object-cover opacity-80" referrerPolicy="no-referrer" />
                         </div>
                         <div>
                           <div className="flex items-center gap-2 mb-1">
@@ -319,6 +405,12 @@ const AdminDashboard: React.FC = () => {
           <div className="space-y-4">
             <div className="flex justify-between items-end mb-4">
               <h2 className="text-sm text-cinema-muted uppercase tracking-widest">Director Roster ({directors.length})</h2>
+              <button
+                onClick={() => setIsAddDirectorOpen(true)}
+                className="flex items-center gap-2 bg-white text-black px-4 py-2 text-[10px] font-bold uppercase tracking-widest hover:bg-zinc-200 transition-all"
+              >
+                <Plus size={14} /> Add Director
+              </button>
             </div>
             {directors.length === 0 ? (
               <div className="p-12 bg-cinema-900/30 text-center text-cinema-muted border border-cinema-800 border-dashed">No directors registered.</div>
@@ -353,9 +445,17 @@ const AdminDashboard: React.FC = () => {
             <div className="space-y-4">
                <div className="flex justify-between items-end mb-4">
                  <h2 className="text-sm text-cinema-muted uppercase tracking-widest">Active Screenings ({screenings.length})</h2>
-                 <Link to="/admin/scanner" className="flex items-center gap-2 bg-cinema-text text-cinema-950 px-4 py-2 text-[10px] font-bold uppercase tracking-widest hover:bg-white transition-colors">
-                   Open Ticket Scanner
-                 </Link>
+                 <div className="flex gap-3">
+                   <button
+                     onClick={() => setIsCreateScreeningOpen(true)}
+                     className="flex items-center gap-2 bg-white text-black px-4 py-2 text-[10px] font-bold uppercase tracking-widest hover:bg-zinc-200 transition-colors"
+                   >
+                     <Plus size={14} /> Schedule Screening
+                   </button>
+                   <Link to="/admin/scanner" className="flex items-center gap-2 bg-cinema-accent text-cinema-950 px-4 py-2 text-[10px] font-bold uppercase tracking-widest hover:bg-white transition-colors">
+                     Open Ticket Scanner
+                   </Link>
+                 </div>
                </div>
                <div className="grid grid-cols-1 gap-4">
                  {screenings.map(s => (
@@ -373,7 +473,7 @@ const AdminDashboard: React.FC = () => {
                              {s.status || 'pending'}
                            </span>
                          </div>
-                         <p className="text-xs text-cinema-muted">{s.venue}, {s.city} • {new Date(s.date).toLocaleDateString()}</p>
+                         <p className="text-xs text-cinema-muted">{s.venue}, {s.city} • {new Date(s.date).toLocaleDateString()} • ₹{s.price || 0}</p>
                          <p className="text-[10px] text-cinema-accent uppercase tracking-widest">{s.bookedSeats}/{s.totalSeats} Tickets Sold</p>
                        </div>
                        <div className="flex items-center space-x-3">
@@ -438,16 +538,29 @@ const AdminDashboard: React.FC = () => {
              )}
           </div>
         );
-      case 'donations':
+      case 'donations': {
+        const donationRevenue = donations.reduce((acc, curr) => acc + (Number(curr.amount) || 0), 0);
+        const ticketRevenue = bookings.reduce((acc, curr) => acc + (Number(curr.totalPrice) || 0), 0);
+        const combinedRevenue = donationRevenue + ticketRevenue;
+
         return (
-          <div className="space-y-4">
-             <div className="flex justify-between items-end mb-6">
-                <h2 className="text-sm text-cinema-muted uppercase tracking-widest">Global Contributions ({donations.length})</h2>
-                <div className="text-right">
-                   <p className="text-[10px] text-cinema-muted uppercase tracking-widest mb-1">Total Revenue</p>
-                   <p className="text-2xl font-serif text-cinema-accent">₹{donations.reduce((acc, curr) => acc + (curr.amount || 0), 0)}</p>
+          <div className="space-y-6">
+             <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-6">
+                <div className="bg-cinema-900 border border-cinema-800 p-6">
+                   <p className="text-[10px] text-cinema-muted uppercase tracking-widest mb-1">Patronage Donations ({donations.length})</p>
+                   <p className="text-3xl font-serif text-white">₹{donationRevenue}</p>
+                </div>
+                <div className="bg-cinema-900 border border-cinema-800 p-6">
+                   <p className="text-[10px] text-cinema-muted uppercase tracking-widest mb-1">Box Office Ticket Sales ({bookings.length})</p>
+                   <p className="text-3xl font-serif text-white">₹{ticketRevenue}</p>
+                </div>
+                <div className="bg-cinema-900 border border-cinema-accent/40 p-6">
+                   <p className="text-[10px] text-cinema-accent uppercase tracking-widest mb-1">Total Platform Revenue</p>
+                   <p className="text-3xl font-serif text-cinema-accent">₹{combinedRevenue}</p>
                 </div>
              </div>
+
+             <h2 className="text-sm text-cinema-muted uppercase tracking-widest mb-4">Patronage Ledger ({donations.length})</h2>
              
              {donations.length === 0 ? (
                <div className="p-12 bg-cinema-900/30 text-center text-cinema-muted border border-cinema-800 border-dashed">No donations recorded yet.</div>
@@ -459,7 +572,7 @@ const AdminDashboard: React.FC = () => {
                            <th className="p-4">Date</th>
                            <th className="p-4">Film / Cause</th>
                            <th className="p-4">Amount</th>
-                           <th className="p-4">User Info</th>
+                           <th className="p-4">Transaction / User</th>
                            <th className="p-4">Message</th>
                         </tr>
                      </thead>
@@ -469,10 +582,10 @@ const AdminDashboard: React.FC = () => {
                               <td className="p-4 whitespace-nowrap font-mono text-xs">
                                  {d.createdAt ? (typeof d.createdAt === 'string' ? new Date(d.createdAt).toLocaleDateString() : (d.createdAt.seconds ? new Date(d.createdAt.seconds * 1000).toLocaleDateString() : 'Recent')) : 'Recent'}
                               </td>
-                              <td className="p-4 font-serif text-white">{d.filmId}</td>
+                              <td className="p-4 font-serif text-white">{d.filmTitle || d.filmId}</td>
                               <td className="p-4 text-cinema-accent font-bold">₹{d.amount}</td>
                               <td className="p-4">
-                                 <div className="text-xs text-cinema-muted">ID: {d.userId?.substring(0, 8)}...</div>
+                                 <div className="text-xs text-cinema-muted font-mono">{d.transactionId || `User: ${d.userId?.substring(0, 8)}...`}</div>
                               </td>
                               <td className="p-4 max-w-xs overflow-hidden text-ellipsis whitespace-nowrap italic text-cinema-muted">
                                  {d.message || '-'}
@@ -485,17 +598,35 @@ const AdminDashboard: React.FC = () => {
              )}
           </div>
         );
-      case 'tickets':
+      }
+      case 'tickets': {
         const totalSeatsAcrossPlatform = screenings.reduce((acc, screening) => acc + (screening.totalSeats || 100), 0);
         const totalPurchasedSeats = bookings.reduce((acc, b) => acc + (Number(b.seats) || 1), 0);
         const totalScannedSeats = bookings.filter(b => b.checkedIn).reduce((acc, b) => acc + (Number(b.seats) || 1), 0);
         const totalAvailableToPurchase = Math.max(0, totalSeatsAcrossPlatform - totalPurchasedSeats);
 
+        const filteredBookings = bookings
+          .filter(b => {
+            if (ticketStatusFilter === 'available' && b.checkedIn) return false;
+            if (ticketStatusFilter === 'scanned' && !b.checkedIn) return false;
+            if (!ticketSearch.trim()) return true;
+            const q = ticketSearch.toLowerCase();
+            return (
+              (b._id || '').toLowerCase().includes(q) ||
+              (b.userName || '').toLowerCase().includes(q) ||
+              (b.userEmail || '').toLowerCase().includes(q) ||
+              (b.filmTitle || '').toLowerCase().includes(q) ||
+              (b.venue || '').toLowerCase().includes(q) ||
+              (b.city || '').toLowerCase().includes(q)
+            );
+          })
+          .sort((a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0));
+
         return (
           <div className="space-y-4">
              <div className="grid grid-cols-1 md:grid-cols-4 gap-4 mb-6">
                 <div className="bg-cinema-900 border border-cinema-800 p-6">
-                   <p className="text-[10px] text-cinema-muted uppercase tracking-widest mb-1">Unsold capacity</p>
+                   <p className="text-[10px] text-cinema-muted uppercase tracking-widest mb-1">Unsold Capacity</p>
                    <p className="text-3xl font-light text-cinema-muted">{totalAvailableToPurchase}</p>
                 </div>
                 <div className="bg-cinema-900 border border-cinema-800 p-6">
@@ -512,12 +643,54 @@ const AdminDashboard: React.FC = () => {
                 </div>
              </div>
              
-             <div className="flex justify-between items-center mb-4">
-               <h2 className="text-sm text-cinema-muted uppercase tracking-widest">Gate Validation Log ({bookings.length} Orders)</h2>
+             <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4 mb-4">
+               <h2 className="text-sm text-cinema-muted uppercase tracking-widest">
+                 Gate Validation Log ({filteredBookings.length} of {bookings.length} Orders)
+               </h2>
+
+               <div className="flex flex-wrap items-center gap-3 w-full md:w-auto">
+                 <div className="relative flex-1 md:w-64">
+                   <Search className="w-3.5 h-3.5 text-cinema-muted absolute left-3 top-1/2 -translate-y-1/2" />
+                   <input
+                     type="text"
+                     value={ticketSearch}
+                     onChange={(e) => setTicketSearch(e.target.value)}
+                     placeholder="Search guest, film, city, or ID..."
+                     className="w-full bg-cinema-900 border border-cinema-800 pl-9 pr-3 py-1.5 text-xs text-white outline-none focus:border-cinema-accent"
+                   />
+                 </div>
+
+                 <div className="flex bg-cinema-900 border border-cinema-800 p-0.5">
+                   {(['all', 'available', 'scanned'] as const).map(st => (
+                     <button
+                       key={st}
+                       type="button"
+                       onClick={() => setTicketStatusFilter(st)}
+                       className={`px-3 py-1 text-[10px] uppercase tracking-widest font-bold transition-colors ${
+                         ticketStatusFilter === st ? 'bg-cinema-accent text-cinema-950' : 'text-cinema-muted hover:text-white'
+                       }`}
+                     >
+                       {st}
+                     </button>
+                   ))}
+                 </div>
+
+                 {bookings.length > 0 && (
+                   <button
+                     type="button"
+                     onClick={handleExportTicketsCsv}
+                     className="flex items-center gap-1.5 bg-cinema-900 border border-cinema-800 hover:border-cinema-600 text-cinema-text px-3 py-1.5 text-[10px] font-bold uppercase tracking-widest transition-colors"
+                   >
+                     <Download className="w-3.5 h-3.5" /> Export CSV
+                   </button>
+                 )}
+               </div>
              </div>
              
-             {bookings.length === 0 ? (
-               <div className="p-12 bg-cinema-900/30 text-center text-cinema-muted border border-cinema-800 border-dashed">No tickets generated yet.</div>
+             {filteredBookings.length === 0 ? (
+               <div className="p-12 bg-cinema-900/30 text-center text-cinema-muted border border-cinema-800 border-dashed">
+                 No matching tickets found.
+               </div>
              ) : (
                <div className="overflow-x-auto border border-cinema-800">
                   <table className="w-full text-left text-sm">
@@ -532,7 +705,7 @@ const AdminDashboard: React.FC = () => {
                         </tr>
                      </thead>
                      <tbody className="divide-y divide-cinema-800 bg-cinema-900/50">
-                        {bookings.sort((a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0)).map(b => (
+                        {filteredBookings.map(b => (
                            <tr key={b._id} className="hover:bg-cinema-900 transition-colors">
                               <td className="p-4 font-mono text-xs text-cinema-muted">{b._id}</td>
                               <td className="p-4">
@@ -545,7 +718,12 @@ const AdminDashboard: React.FC = () => {
                                    {b.date ? new Date(b.date).toLocaleDateString() : 'TBD'} • {b.venue || 'TBA'} {b.city ? `(${b.city})` : ''}
                                  </div>
                               </td>
-                              <td className="p-4 font-mono text-white">{b.seats || 1}</td>
+                              <td className="p-4 font-mono text-white">
+                                <div>{b.seats || 1} {Number(b.seats || 1) === 1 ? 'Seat' : 'Seats'}</div>
+                                {Array.isArray(b.seatNumbers) && b.seatNumbers.length > 0 && (
+                                  <div className="text-[10px] text-cinema-accent">{b.seatNumbers.join(', ')}</div>
+                                )}
+                              </td>
                               <td className="p-4">
                                  {b.checkedIn ? (
                                      <span className="text-[9px] px-2 py-1 bg-emerald-900/20 text-emerald-500 border border-emerald-900/50 uppercase tracking-widest">Scanned</span>
@@ -554,45 +732,23 @@ const AdminDashboard: React.FC = () => {
                                  )}
                               </td>
                               <td className="p-4 text-right">
-                                 <button
-                                     onClick={() => {
-                                        import('qrcode').then(QRCode => {
-                                            const canvas = document.createElement('canvas');
-                                            QRCode.default.toCanvas(canvas, b._id || '', { width: 200, margin: 2 }, (error: any) => {
-                                                if (error) console.error(error);
-                                                const cw = window.open('', '_blank');
-                                                if (cw) {
-                                                    const dateStr = b.date ? new Date(b.date).toLocaleDateString() : 'TBA';
-                                                    const venueStr = b.venue || 'Venue TBA';
-                                                    const cityStr = b.city ? `, ${b.city}` : '';
-                                                    const seatsStr = b.seats ? `${b.seats} Ticket(s)` : '1 Ticket';
-                                                    
-                                                    cw.document.write(`
-                                                        <html>
-                                                        <head><title>Ticket QR</title></head>
-                                                        <body style="display:flex;align-items:center;justify-content:center;height:100vh;background:#08080a;color:#fff;font-family:sans-serif;flex-direction:column;margin:0;">
-                                                            <div style="background:#111115; border: 1px solid #333; padding: 40px; border-radius: 16px; text-align: center; max-width: 400px; width: 100%;">
-                                                                <h2 style="margin:0 0 10px 0; font-family: serif; font-size: 24px;">${b.filmTitle || 'Indie Screening'}</h2>
-                                                                <p style="margin:0 0 30px 0; font-size: 12px; color: #888; text-transform: uppercase; letter-spacing: 1px;">
-                                                                    ${dateStr} • ${venueStr}${cityStr}<br/>
-                                                                    ${b.userName || 'Guest'} — ${seatsStr}
-                                                                </p>
-                                                                <div style="background: #fff; padding: 20px; display: inline-block; border-radius: 12px; margin-bottom: 20px;">
-                                                                    <img src="${canvas.toDataURL()}" style="display: block;" />
-                                                                </div>
-                                                                <p style="margin:0; font-family: monospace; color: #666; font-size: 12px; letter-spacing: 2px;">ID: ${b._id}</p>
-                                                            </div>
-                                                        </body>
-                                                        </html>
-                                                    `);
-                                                }
-                                            });
-                                        });
-                                     }}
-                                     className="bg-cinema-text text-cinema-950 px-3 py-1 font-bold text-[10px] uppercase tracking-widest rounded hover:bg-white transition-colors"
-                                 >
-                                     Show QR
-                                 </button>
+                                 <div className="inline-flex items-center gap-2">
+                                   <button
+                                     type="button"
+                                     onClick={() => handleToggleTicketCheckIn(b)}
+                                     className="border border-cinema-700 hover:border-white text-cinema-muted hover:text-white px-2.5 py-1 font-bold text-[10px] uppercase tracking-widest rounded transition-colors"
+                                     title={b.checkedIn ? "Reset ticket to Available" : "Manually mark ticket as Scanned"}
+                                   >
+                                     {b.checkedIn ? 'Reset' : 'Check In'}
+                                   </button>
+                                   <button
+                                     type="button"
+                                     onClick={() => openQrModal(b)}
+                                     className="bg-cinema-text text-cinema-950 px-3 py-1 font-bold text-[10px] uppercase tracking-widest rounded hover:bg-white transition-colors inline-flex items-center gap-1"
+                                   >
+                                     <QrCode className="w-3 h-3" /> Show QR
+                                   </button>
+                                 </div>
                               </td>
                            </tr>
                         ))}
@@ -602,6 +758,7 @@ const AdminDashboard: React.FC = () => {
              )}
           </div>
         );
+      }
       case 'access':
         return (
           <div className="space-y-8 animate-in fade-in slide-in-from-bottom-4 duration-500">
@@ -678,7 +835,11 @@ const AdminDashboard: React.FC = () => {
              </div>
           </div>
         );
-      case 'stats':
+      case 'stats': {
+        const totalRevenue =
+          donations.reduce((acc, curr) => acc + (Number(curr.amount) || 0), 0) +
+          bookings.reduce((acc, curr) => acc + (Number(curr.totalPrice) || 0), 0);
+
         return (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-8 animate-in fade-in slide-in-from-bottom-4 duration-700">
             <div className="bg-cinema-900 p-8 border border-cinema-800">
@@ -688,7 +849,6 @@ const AdminDashboard: React.FC = () => {
               <div className="h-72">
                 <ResponsiveContainer width="100%" height="100%">
                   <BarChart data={
-                    // Calculate genre distribution
                     Object.entries(films.reduce((acc, film) => {
                       if (film.genre && Array.isArray(film.genre)) {
                         film.genre.forEach(g => {
@@ -728,8 +888,8 @@ const AdminDashboard: React.FC = () => {
                </div>
                <div className="bg-cinema-900 p-6 border border-cinema-800 flex justify-between items-center">
                   <div>
-                    <p className="text-xs text-cinema-muted uppercase tracking-[0.2em]">Total Revenue</p>
-                    <p className="text-4xl font-light mt-2 text-cinema-accent">₹{donations.reduce((acc, curr) => acc + (curr.amount || 0), 0)}</p>
+                    <p className="text-xs text-cinema-muted uppercase tracking-[0.2em]">Combined Revenue (Donations + Tickets)</p>
+                    <p className="text-4xl font-light mt-2 text-cinema-accent">₹{totalRevenue}</p>
                   </div>
                   <div className="p-4 bg-cinema-950 border border-cinema-800">
                      <Heart className="w-6 h-6 text-cinema-accent" />
@@ -748,6 +908,7 @@ const AdminDashboard: React.FC = () => {
             </div>
           </div>
         );
+      }
       default:
         return null;
     }
@@ -755,16 +916,16 @@ const AdminDashboard: React.FC = () => {
 
   return (
     <div className="max-w-6xl mx-auto px-6 py-12">
-      <div className="flex justify-between items-center mb-12">
+      <div className="flex flex-col lg:flex-row justify-between items-start lg:items-center gap-6 mb-12">
         <div>
           <h1 className="text-3xl font-display text-cinema-text">Studio Control</h1>
           <p className="text-cinema-muted mt-1 uppercase tracking-widest text-[10px]">Management Dashboard</p>
         </div>
-        <div className="flex items-center space-x-4">
+        <div className="flex flex-wrap items-center gap-4 w-full lg:w-auto">
           <Link to="/admin/scanner" className="bg-cinema-text text-cinema-950 px-4 py-2 text-xs font-bold uppercase tracking-widest hover:bg-white transition-colors border border-cinema-text flex items-center justify-center">
             Ticket Scanner
           </Link>
-          <div className="flex space-x-2 bg-cinema-900 p-1 rounded border border-cinema-800 overflow-x-auto scroolbar-hide">
+          <div className="flex space-x-2 bg-cinema-900 p-1 rounded border border-cinema-800 overflow-x-auto">
             {(['tickets', 'films', 'screenings', 'directors', 'donations', 'partners', 'stats', 'access'] as const).map(tab => (
               <button 
                 key={tab}
@@ -779,6 +940,146 @@ const AdminDashboard: React.FC = () => {
       </div>
 
       {renderContent()}
+
+      {/* In-App Ticket QR Modal */}
+      {qrModalBooking && (
+        <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-cinema-900 border border-cinema-800 rounded-sm max-w-md w-full p-8 text-center relative shadow-2xl">
+            <button
+              onClick={() => setQrModalBooking(null)}
+              className="absolute top-4 right-4 text-cinema-muted hover:text-white"
+            >
+              <X className="w-5 h-5" />
+            </button>
+
+            <span className={`inline-block text-[9px] px-2.5 py-1 uppercase tracking-widest border mb-3 ${
+              qrModalBooking.checkedIn
+                ? 'bg-emerald-900/20 text-emerald-400 border-emerald-900/50'
+                : 'bg-yellow-900/20 text-yellow-400 border-yellow-900/50'
+            }`}>
+              {qrModalBooking.checkedIn ? 'Scanned / Admitted' : 'Valid & Available to Scan'}
+            </span>
+
+            <h3 className="text-2xl font-serif text-white mb-1">{qrModalBooking.filmTitle || 'Indie Screening'}</h3>
+            <p className="text-xs text-cinema-muted uppercase tracking-widest mb-4">
+              {qrModalBooking.date ? new Date(qrModalBooking.date).toLocaleDateString() : 'TBA'} • {qrModalBooking.venue || 'Venue TBA'}
+              {qrModalBooking.city ? `, ${qrModalBooking.city}` : ''}
+            </p>
+
+            <div className="bg-white p-5 rounded-md inline-block mb-4 shadow-inner">
+              {qrDataUrl ? (
+                <img src={qrDataUrl} alt="Ticket QR Code" className="w-52 h-52 block" />
+              ) : (
+                <div className="w-52 h-52 flex items-center justify-center text-black text-xs font-mono">Generating QR...</div>
+              )}
+            </div>
+
+            <div className="bg-cinema-950 border border-cinema-800 p-3 rounded text-left text-xs space-y-1 mb-6">
+              <div className="flex justify-between">
+                <span className="text-cinema-muted">Guest:</span>
+                <span className="text-white font-medium">{qrModalBooking.userName || 'Guest'} ({qrModalBooking.userEmail || 'N/A'})</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-cinema-muted">Admits:</span>
+                <span className="text-cinema-accent font-mono font-bold">
+                  {qrModalBooking.seats || 1} {Number(qrModalBooking.seats || 1) === 1 ? 'Seat' : 'Seats'}
+                  {Array.isArray(qrModalBooking.seatNumbers) && qrModalBooking.seatNumbers.length > 0 ? ` (${qrModalBooking.seatNumbers.join(', ')})` : ''}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-cinema-muted">Ticket ID:</span>
+                <span className="text-white/80 font-mono text-[11px]">{qrModalBooking._id}</span>
+              </div>
+            </div>
+
+            <div className="flex gap-3">
+              <button
+                type="button"
+                onClick={() => handleToggleTicketCheckIn(qrModalBooking)}
+                className="flex-1 py-2.5 bg-cinema-800 hover:bg-cinema-700 text-white text-xs font-bold uppercase tracking-widest flex items-center justify-center gap-1.5 transition-colors"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                {qrModalBooking.checkedIn ? 'Reset to Available' : 'Mark Scanned'}
+              </button>
+              {qrDataUrl && (
+                <a
+                  href={qrDataUrl}
+                  download={`ticket-qr-${qrModalBooking._id}.png`}
+                  className="flex-1 py-2.5 bg-cinema-accent text-cinema-950 hover:bg-white text-xs font-bold uppercase tracking-widest flex items-center justify-center gap-1.5 transition-colors"
+                >
+                  <Download className="w-3.5 h-3.5" /> Save QR PNG
+                </a>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Add Director Modal */}
+      {isAddDirectorOpen && (
+        <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-cinema-900 border border-cinema-800 max-w-md w-full p-8 relative">
+            <button
+              onClick={() => setIsAddDirectorOpen(false)}
+              className="absolute top-4 right-4 text-cinema-muted hover:text-white"
+            >
+              <X className="w-5 h-5" />
+            </button>
+            <h3 className="text-xl font-serif text-white mb-6">Add Director to Roster</h3>
+            <form onSubmit={handleCreateDirector} className="space-y-4">
+              <div>
+                <label className="block text-[10px] text-cinema-muted uppercase tracking-widest mb-1">Full Name</label>
+                <input
+                  type="text"
+                  required
+                  value={newDirector.name}
+                  onChange={(e) => setNewDirector({ ...newDirector, name: e.target.value })}
+                  className="w-full bg-cinema-950 border border-cinema-800 p-3 text-white text-sm outline-none focus:border-cinema-accent"
+                  placeholder="e.g. Payal Kapadia"
+                />
+              </div>
+              <div>
+                <label className="block text-[10px] text-cinema-muted uppercase tracking-widest mb-1">Portrait URL</label>
+                <input
+                  type="url"
+                  value={newDirector.photoUrl}
+                  onChange={(e) => setNewDirector({ ...newDirector, photoUrl: e.target.value })}
+                  className="w-full bg-cinema-950 border border-cinema-800 p-3 text-white text-sm outline-none focus:border-cinema-accent"
+                  placeholder="https://..."
+                />
+              </div>
+              <div>
+                <label className="block text-[10px] text-cinema-muted uppercase tracking-widest mb-1">Biography</label>
+                <textarea
+                  required
+                  value={newDirector.bio}
+                  onChange={(e) => setNewDirector({ ...newDirector, bio: e.target.value })}
+                  className="w-full bg-cinema-950 border border-cinema-800 p-3 text-white text-sm outline-none focus:border-cinema-accent h-28 resize-none"
+                  placeholder="Filmmaker biography and artistic statement..."
+                />
+              </div>
+              <button
+                type="submit"
+                className="w-full bg-cinema-accent text-cinema-950 py-3 text-xs font-bold uppercase tracking-widest hover:bg-white transition-colors"
+              >
+                Save Director
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {isCreateScreeningOpen && (
+        <HostScreeningModal
+          isOpen={isCreateScreeningOpen}
+          onClose={() => setIsCreateScreeningOpen(false)}
+          onSubmit={async (data) => {
+            await cineApi.screenings.create({ ...data, status: 'approved' });
+            showToast('Screening scheduled and approved!', 'success');
+            fetchData();
+          }}
+        />
+      )}
 
       <UploadFilmModal 
         isOpen={isUploadModalOpen} 

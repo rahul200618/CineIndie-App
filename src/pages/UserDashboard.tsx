@@ -377,16 +377,19 @@ const UserDashboard: React.FC = () => {
             <div className="space-y-4">
                {data.tickets.length > 0 ? (
                  <APIProvider apiKey={process.env.GOOGLE_MAPS_PLATFORM_KEY || ''} version="weekly">
-                  {data.tickets.map(ticket => {
-                     const mockLocation = { lat: 34.0522, lng: -118.2437 }; // Fallback to LA
-                     const seatLabels = Array.from({ length: ticket.seats || 1 }, (_, i) => `A${i + 1}`);
+                  {data.tickets.map((ticket: any) => {
+                     const mockLocation = { lat: 19.0760, lng: 72.8777 };
+                     const seatLabels: string[] = Array.isArray(ticket.seatNumbers) && ticket.seatNumbers.length > 0
+                       ? ticket.seatNumbers
+                       : Array.from({ length: ticket.seats || 1 }, (_, i) => `A${i + 1}`);
+                     const venueQuery = `${ticket.venue || 'Indie Cinema'} ${ticket.city || ''}`.trim();
 
                      return (
                      <div key={ticket._id} className="bg-white text-black p-6 rounded-sm flex flex-col gap-6">
                         <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-6">
                            <div className="flex items-center gap-4">
                               <div className="w-16 h-16 bg-gray-100 flex items-center justify-center rounded-sm shrink-0">
-                                 <Ticket className="w-8 h-8 text-gray-400" />
+                                 <Ticket className="w-8 h-8 text-gray-500" />
                               </div>
                               <div>
                                  <h3 className="font-bold text-lg">{ticket.filmTitle}</h3>
@@ -394,6 +397,9 @@ const UserDashboard: React.FC = () => {
                                  <div className="flex items-center text-xs text-gray-500 mt-1">
                                     <Clock className="w-3 h-3 mr-1" />
                                     {ticket.date ? new Date(ticket.date).toLocaleString() : 'Date TBD'}
+                                 </div>
+                                 <div className="text-[11px] font-mono text-gray-400 mt-1">
+                                   Pass ID: {ticket._id}
                                  </div>
                               </div>
                            </div>
@@ -412,7 +418,7 @@ const UserDashboard: React.FC = () => {
                         {/* Enhanced Ticket Section */}
                         <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-4 border-t border-gray-100">
                            {/* Map */}
-                           <div className="col-span-1 h-32 rounded bg-gray-100 overflow-hidden relative">
+                           <div className="col-span-1 h-36 rounded bg-gray-100 overflow-hidden relative border border-gray-200">
                                {process.env.GOOGLE_MAPS_PLATFORM_KEY ? (
                                  <GoogleMap defaultCenter={mockLocation} defaultZoom={14} disableDefaultUI mapId={`map-${ticket._id}`} internalUsageAttributionIds={['gmp_mcp_codeassist_v1_aistudio']}>
                                     <AdvancedMarker position={mockLocation}>
@@ -420,16 +426,20 @@ const UserDashboard: React.FC = () => {
                                     </AdvancedMarker>
                                  </GoogleMap>
                                ) : (
-                                 <div className="w-full h-full flex flex-col items-center justify-center text-gray-400 bg-gray-100">
-                                   <MapIcon className="w-6 h-6 mb-1 opacity-50" />
-                                   <span className="text-[10px] uppercase tracking-wider text-center px-2">Add Maps API Key to View</span>
-                                 </div>
+                                 <iframe
+                                   title={`Map for ${venueQuery}`}
+                                   width="100%"
+                                   height="100%"
+                                   frameBorder="0"
+                                   style={{ border: 0 }}
+                                   src={`https://maps.google.com/maps?q=${encodeURIComponent(venueQuery)}&t=&z=13&ie=UTF8&iwloc=&output=embed`}
+                                 ></iframe>
                                )}
                            </div>
                            
                            {/* Seats */}
-                           <div className="col-span-1 bg-gray-50 p-4 rounded flex flex-col justify-center">
-                              <span className="text-[10px] text-gray-400 uppercase tracking-widest mb-2 block">Assigned Seating (Auto)</span>
+                           <div className="col-span-1 bg-gray-50 p-4 rounded flex flex-col justify-center border border-gray-100">
+                              <span className="text-[10px] text-gray-400 uppercase tracking-widest mb-2 block">Reserved Auditorium Seats</span>
                               <div className="flex flex-wrap gap-2">
                                  {seatLabels.map(s => (
                                     <span key={s} className="px-3 py-1.5 bg-white border border-gray-200 text-sm font-mono font-bold rounded shadow-sm flex items-center justify-center text-gray-800">{s}</span>
@@ -439,6 +449,13 @@ const UserDashboard: React.FC = () => {
 
                            {/* Actions */}
                            <div className="col-span-1 flex flex-col gap-2 justify-center">
+                              <button
+                                type="button"
+                                onClick={() => handleShowTicketQr(ticket)}
+                                className="w-full py-2 flex items-center justify-center gap-2 bg-cinema-accent text-cinema-950 hover:bg-yellow-500 text-[11px] font-bold uppercase tracking-wider transition-colors rounded-sm"
+                              >
+                                <QrCode className="w-3.5 h-3.5" /> Show Gate Pass QR
+                              </button>
                               <button 
                                 onClick={async () => await generateTicket({
                                   transactionId: ticket._id,
@@ -446,7 +463,7 @@ const UserDashboard: React.FC = () => {
                                   amount: (ticket as any).price || 0,
                                   name: user.name || 'Cinema Lover',
                                   email: user.email || '',
-                                  screening: (ticket as any).screeningRaw || { filmTitle: ticket.filmTitle, venue: ticket.venue, city: '', date: ticket.date, time: '' },
+                                  screening: (ticket as any).screeningRaw || { filmTitle: ticket.filmTitle, venue: ticket.venue, city: ticket.city || '', date: ticket.date, time: '' },
                                   seats: ticket.seats
                                 })}
                                 className="w-full py-2 flex items-center justify-center gap-2 bg-black hover:bg-gray-800 text-white text-[11px] font-bold uppercase tracking-wider transition-colors rounded-sm"
@@ -479,6 +496,37 @@ const UserDashboard: React.FC = () => {
                  </div>
                )}
             </div>
+         )}
+
+         {activeQrTicket && (
+           <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-center justify-center p-4">
+             <div className="bg-cinema-900 border border-cinema-800 max-w-sm w-full p-8 text-center relative shadow-2xl">
+               <button
+                 onClick={() => setActiveQrTicket(null)}
+                 className="absolute top-4 right-4 text-cinema-muted hover:text-white"
+               >
+                 <X className="w-5 h-5" />
+               </button>
+               <span className="text-[10px] font-mono uppercase tracking-widest text-cinema-accent block mb-1">Cinema Gate Pass</span>
+               <h3 className="text-2xl font-serif text-white mb-1">{activeQrTicket.filmTitle}</h3>
+               <p className="text-xs text-cinema-muted mb-4">
+                 {activeQrTicket.venue} {activeQrTicket.city ? `(${activeQrTicket.city})` : ''}
+               </p>
+               <div className="bg-white p-4 rounded inline-block mb-4">
+                 {qrImageSrc ? (
+                   <img src={qrImageSrc} alt="Ticket QR" className="w-48 h-48 block" />
+                 ) : (
+                   <div className="w-48 h-48 flex items-center justify-center text-black text-xs">Loading QR...</div>
+                 )}
+               </div>
+               <div className="text-xs text-cinema-text font-mono mb-1">
+                 Seats: {Array.isArray(activeQrTicket.seatNumbers) ? activeQrTicket.seatNumbers.join(', ') : `${activeQrTicket.seats || 1} Seat(s)`}
+               </div>
+               <div className="text-[10px] text-cinema-muted font-mono">
+                 ID: {activeQrTicket._id}
+               </div>
+             </div>
+           </div>
          )}
 
          {activeTab === 'downloads' && (
