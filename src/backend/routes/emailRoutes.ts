@@ -4,7 +4,36 @@ import QRCode from 'qrcode';
 
 const router = Router();
 const resend = new Resend(process.env.RESEND_API_KEY || 're_mock_key');
-const FROM_EMAIL = 'onboarding@resend.dev'; // Resend testing domain
+const FROM_EMAIL = process.env.RESEND_FROM_EMAIL || 'onboarding@resend.dev'; // Resend testing domain
+
+router.post("/send-welcome", async (req, res) => {
+  const { email, name } = req.body;
+  if (!email) return res.status(400).json({ error: "Email is required" });
+
+  if (process.env.RESEND_API_KEY) {
+    try {
+      await resend.emails.send({
+        from: FROM_EMAIL,
+        to: email,
+        subject: 'Welcome to CineIndie',
+        html: `
+        <div style="font-family: sans-serif; max-width: 600px; margin: 0 auto; background-color: #050505; color: #f5f5f5; padding: 40px; border: 1px solid #1a1a1a;">
+            <h1 style="color: #d4af37; font-size: 24px; text-transform: uppercase; letter-spacing: 2px;">CineIndie</h1>
+            <h2 style="font-size: 20px; font-weight: normal; margin-bottom: 20px;">Welcome, ${name || 'Cinema Lover'}</h2>
+            <p style="color: #a3a3a3; line-height: 1.6;">Your account is ready. Explore curated independent cinema, book local screenings, and support filmmakers directly.</p>
+        </div>
+        `
+      });
+      console.log(`[EMAIL SERVICE] Welcome email sent via Resend to ${email}`);
+    } catch (e) {
+      console.error("[EMAIL ERROR]", e);
+    }
+  } else {
+    console.log(`[EMAIL SERVICE] Mock: Welcome email sent to ${email}`);
+  }
+
+  res.status(200).json({ success: true, message: "Welcome email processed." });
+});
 
 router.post("/send-newsletter", async (req, res) => {
   const { email } = req.body;
@@ -71,7 +100,7 @@ router.post("/send-ticket", async (req, res) => {
           {
             filename: 'qrcode.png',
             content: qrBase64,
-            content_id: 'qr-code',
+            contentId: 'qr-code',
           }
         ]
       });

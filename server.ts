@@ -3,27 +3,15 @@ import path from "path";
 import { createServer as createViteServer } from "vite";
 import { Server as SocketIOServer } from "socket.io";
 import http from "http";
-import paymentRoutes from "./src/backend/routes/paymentRoutes.ts";
-import emailRoutes from "./src/backend/routes/emailRoutes.ts";
+import { createApiApp } from "./src/backend/app.js";
 
 async function startServer() {
-  const app = express();
+  const app = createApiApp();
   const server = http.createServer(app);
   const io = new SocketIOServer(server, {
     cors: { origin: "*" }
   });
-  const PORT = 3000;
-
-  // Middleware
-  app.use(express.json());
-
-  // API Routes (Remaining non-MongoDB routes)
-  app.use("/api/payments", paymentRoutes);
-  app.use("/api/emails", emailRoutes);
-  
-  app.get("/api/health", (req, res) => {
-    res.json({ status: "ok", message: "CineIndie API is live" });
-  });
+  const PORT = Number(process.env.PORT) || 3000;
 
   // Socket.IO Logic for Synchronized Watch Parties
   io.on('connection', (socket) => {

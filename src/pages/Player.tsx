@@ -50,8 +50,18 @@ const Player: React.FC = () => {
   }, [id, user]);
 
   useEffect(() => {
-    if (!id || !user) return;
-    socketRef.current = io();
+    if (!id || !user || !isSyncEnabled) return;
+
+    const socketUrl = (import.meta as any).env?.VITE_SOCKET_URL;
+    const isLocalServer =
+      typeof window !== 'undefined' && ['localhost', '127.0.0.1'].includes(window.location.hostname);
+
+    // Vercel serverless functions do not host persistent Socket.IO connections unless VITE_SOCKET_URL is provided.
+    if (!socketUrl && !isLocalServer) {
+      return;
+    }
+
+    socketRef.current = socketUrl ? io(socketUrl) : io();
     socketRef.current.emit('join_room', id);
 
     socketRef.current.on('video_action', (data: any) => {
