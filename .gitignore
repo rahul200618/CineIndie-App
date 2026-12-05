@@ -9,10 +9,6 @@ lerna-debug.log*
 
 node_modules
 *.local
-.env
-.env.*
-!.env.example
-firebase-applet-config.json
 
 # Editor directories and files
 .vscode/*
